@@ -8,3 +8,5 @@
 > Commits you push to the connected branch sync back to Lovable and show up in
 > the editor, so keep the branch in a working state.
 <!-- LOVABLE:END -->
+
+- Keep Fluency Journal browsing controls in its route and retain existing recording queries and playback; consultation changes must not alter exercise creation or storage.
