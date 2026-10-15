@@ -37,7 +37,7 @@ const LazyTrendChart = lazy(() =>
               type="monotone"
               dataKey="fluency"
               name="Fluency"
-              stroke="#dc2626"
+              stroke="var(--color-crimson)"
               strokeWidth={2}
               dot={false}
             />
@@ -45,7 +45,7 @@ const LazyTrendChart = lazy(() =>
               type="monotone"
               dataKey="confidence"
               name="Confidence"
-              stroke="#eab308"
+              stroke="var(--color-gold)"
               strokeWidth={2}
               dot={false}
             />
@@ -53,7 +53,7 @@ const LazyTrendChart = lazy(() =>
               type="monotone"
               dataKey="hesitation"
               name="Hesitations"
-              stroke="#94a3b8"
+              stroke="var(--color-muted-foreground)"
               strokeWidth={2}
               dot={false}
             />
@@ -397,74 +397,8 @@ function FluencyJournal() {
         )}
       </div>
 
-      {/* ---- Filters ---- */}
-      <div className="glass-panel-soft p-4 rounded-xl flex flex-wrap gap-3 items-end">
-        <div>
-          <label className="label-mono block mb-1">Type</label>
-          <select
-            value={typeFilter}
-            onChange={(e) => setTypeFilter(e.target.value)}
-            className="bg-black/40 border border-[color:var(--color-border)] rounded-lg px-3 py-2 text-sm"
-          >
-            <option value="all">All</option>
-            <option value="free_talk">Free Talk</option>
-            <option value="chunk_repeat">Chunk Repeat</option>
-            <option value="dialogue">Dialogue</option>
-            <option value="listening">🎧 Listening Challenge</option>
-            <option value="retell">🔁 Retell</option>
-          </select>
         </div>
-        <div>
-          <label className="label-mono block mb-1">From</label>
-          <input
-            type="date"
-            value={from}
-            onChange={(e) => setFrom(e.target.value)}
-            className="bg-black/40 border border-[color:var(--color-border)] rounded-lg px-3 py-2 text-sm"
-          />
-        </div>
-        <div>
-          <label className="label-mono block mb-1">To</label>
-          <input
-            type="date"
-            value={to}
-            onChange={(e) => setTo(e.target.value)}
-            className="bg-black/40 border border-[color:var(--color-border)] rounded-lg px-3 py-2 text-sm"
-          />
-        </div>
-      </div>
-
-      {/* ---- Pinned ---- */}
-      {pinned.length > 0 && (
-        <section className="space-y-3">
-          <h2 className="label-mono text-[color:var(--color-gold)]">📌 Pinned</h2>
-          <div className="grid gap-3">
-            {pinned.map((r) => (
-              <RecordingCard key={r.id} row={r} onTogglePin={togglePin} />
-            ))}
-          </div>
-        </section>
-      )}
-
-      {/* ---- All recordings ---- */}
-      <section className="space-y-4">
-        {grouped.length === 0 ? (
-          <div className="glass-panel p-8 text-center text-muted-foreground">
-            No recordings found for these filters.
-          </div>
-        ) : (
-          grouped.map(([day, list]) => (
-            <div key={day} className="space-y-2">
-              <h3 className="label-mono">{formatDay(day)}</h3>
-              <div className="grid gap-3">
-                {list.map((r) => (
-                  <RecordingCard key={r.id} row={r} onTogglePin={togglePin} />
-                ))}
-              </div>
-            </div>
-          ))
-        )}
-      </section>
+      </details>
     </div>
   );
 }
@@ -485,9 +419,10 @@ function RecordingCard({ row, onTogglePin }: { row: Row; onTogglePin: (r: Row) =
   }
 
   const expired = !row.storage_path;
+  const [expanded, setExpanded] = useState(false);
 
   return (
-    <div className="glass-panel p-4 space-y-2">
+    <div className="glass-panel p-4 space-y-3">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <div className="flex items-center gap-2 flex-wrap">
@@ -498,19 +433,16 @@ function RecordingCard({ row, onTogglePin }: { row: Row; onTogglePin: (r: Row) =
               <span className="label-mono text-muted-foreground">· {row.week_theme}</span>
             )}
           </div>
-          <p className="text-sm mt-1 line-clamp-2">{row.prompt_text}</p>
+          <p className={`text-sm mt-1 whitespace-pre-wrap break-words ${expanded ? "" : "line-clamp-2"}`}>{row.prompt_text}</p>
+          {row.prompt_text.length > 120 && <Button variant="link" size="sm" className="h-auto px-0 py-1 text-gold" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? "Show less" : "Show full prompt"}</Button>}
+          <div className="flex flex-wrap items-center gap-3 mt-2 text-xs text-muted-foreground">
+            <span>{new Date(row.created_at).toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" })}</span>
+            <span className="inline-flex items-center gap-1"><Clock size={12} />{Math.floor(row.duration_seconds / 60)}:{String(row.duration_seconds % 60).padStart(2, "0")}</span>
+          </div>
         </div>
-        <button
-          onClick={() => onTogglePin(row)}
-          className={`p-2 rounded-lg transition ${
-            row.pinned
-              ? "text-[color:var(--color-gold)] hover:bg-white/5"
-              : "text-muted-foreground hover:text-foreground hover:bg-white/5"
-          }`}
-          title={row.pinned ? "Unpin" : "Pin"}
-        >
+        <Button variant="ghost" size="icon" className={row.pinned ? "shrink-0 text-gold" : "shrink-0 text-muted-foreground"} onClick={() => onTogglePin(row)} aria-label={row.pinned ? "Unpin session" : "Pin session"} aria-pressed={row.pinned} title={row.pinned ? "Unpin session" : "Pin session"}>
           {row.pinned ? <Pin size={16} /> : <PinOff size={16} />}
-        </button>
+        </Button>
       </div>
 
       {row.exercise_type === "listening" ? (
@@ -522,23 +454,19 @@ function RecordingCard({ row, onTogglePin }: { row: Row; onTogglePin: (r: Row) =
       ) : (
         <>
           {expired ? (
-            <p className="text-xs text-muted-foreground italic">Recording expired (90 days)</p>
+            <p className="text-xs text-muted-foreground italic">Audio unavailable</p>
           ) : audioUrl ? (
             <audio src={audioUrl} controls className="w-full h-9" />
           ) : (
-            <button
-              onClick={loadAudio}
-              disabled={loading}
-              className="text-xs rounded-lg px-3 py-1.5 border border-[color:var(--color-border)] hover:bg-white/5"
-            >
-              {loading ? "Loading..." : "▶ Listen"}
-            </button>
+            <Button onClick={loadAudio} disabled={loading} variant="outline" size="sm">
+              {loading ? <Loader2 className="animate-spin" /> : <Play />} {loading ? "Loading…" : "Listen to recording"}
+            </Button>
           )}
 
           <div className="flex gap-2 flex-wrap pt-1">
-            <RatingBar label="Fluency" value={row.fluency_rating} color="#dc2626" />
-            <RatingBar label="Confidence" value={row.confidence_rating} color="#eab308" />
-            <RatingBar label="Hesitations" value={row.hesitation_rating} color="#94a3b8" />
+            <RatingBar label="Fluency" value={row.fluency_rating} color="var(--color-crimson)" />
+            <RatingBar label="Confidence" value={row.confidence_rating} color="var(--color-gold)" />
+            <RatingBar label="Hesitations" value={row.hesitation_rating} color="var(--color-muted-foreground)" />
           </div>
         </>
       )}
@@ -583,7 +511,7 @@ function groupByDay(rows: Row[]): [string, Row[]][] {
       d.getDate(),
     ).padStart(2, "0")}`;
     if (!map.has(day)) map.set(day, []);
-    map.get(day)!.push(r);
+    map.get(day)?.push(r);
   }
   return Array.from(map.entries());
 }
