@@ -2,7 +2,9 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import React, { lazy, Suspense, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
-import { ArrowLeft, Pin, PinOff, Loader2 } from "lucide-react";
+import { ArrowLeft, Pin, PinOff, Loader2, Search, X, ChevronDown, Clock, Play, BookOpen } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { toast } from "sonner";
 import {
   CEFR_LEVELS,
@@ -35,7 +37,7 @@ const LazyTrendChart = lazy(() =>
               type="monotone"
               dataKey="fluency"
               name="Fluency"
-              stroke="#dc2626"
+              stroke="var(--color-crimson)"
               strokeWidth={2}
               dot={false}
             />
@@ -43,7 +45,7 @@ const LazyTrendChart = lazy(() =>
               type="monotone"
               dataKey="confidence"
               name="Confidence"
-              stroke="#eab308"
+              stroke="var(--color-gold)"
               strokeWidth={2}
               dot={false}
             />
@@ -51,7 +53,7 @@ const LazyTrendChart = lazy(() =>
               type="monotone"
               dataKey="hesitation"
               name="Hesitations"
-              stroke="#94a3b8"
+              stroke="var(--color-muted-foreground)"
               strokeWidth={2}
               dot={false}
             />
@@ -63,6 +65,14 @@ const LazyTrendChart = lazy(() =>
 );
 
 export const Route = createFileRoute("/_authenticated/fluency/journal")({
+  head: () => ({ meta: [
+    { title: "Fluency Journal | Vocab to Anki" },
+    { name: "description", content: "Browse your speaking sessions, replay Retell recordings, and review your fluency progress." },
+    { property: "og:title", content: "Fluency Journal | Vocab to Anki" },
+    { property: "og:description", content: "Your speaking recordings, Retell sessions, and fluency progress in one journal." },
+    { property: "og:type", content: "website" },
+    { name: "twitter:card", content: "summary" },
+  ] }),
   component: FluencyJournal,
 });
 
@@ -185,11 +195,13 @@ function FluencyJournal() {
   const [typeFilter, setTypeFilter] = useState<string>("all");
   const [from, setFrom] = useState<string>("");
   const [to, setTo] = useState<string>("");
+  const [search, setSearch] = useState("");
+  const [pinnedOnly, setPinnedOnly] = useState(false);
 
   const { data: profile, isLoading: profileLoading } = useLearnerProfileReadOnly();
   const { weakPoints, resolveWeakPoint } = useWeakPointsReadOnly();
 
-  const { data: rows = [] } = useQuery({
+  const { data: rows = [], isLoading, isError, refetch } = useQuery({
     queryKey: ["fluency-journal", typeFilter, from, to],
     queryFn: async () => {
       let q = supabase
@@ -210,8 +222,11 @@ function FluencyJournal() {
     },
   });
 
-  const pinned = useMemo(() => rows.filter((r) => r.pinned), [rows]);
-  const grouped = useMemo(() => groupByDay(rows), [rows]);
+  const visibleRows = useMemo(() => rows.filter((r) =>
+    (!pinnedOnly || r.pinned) &&
+    `${r.prompt_text} ${r.week_theme} ${labelType(r.exercise_type)}`.toLowerCase().includes(search.trim().toLowerCase()),
+  ), [rows, search, pinnedOnly]);
+  const grouped = useMemo(() => groupByDay(visibleRows), [visibleRows]);
   const trend = useMemo(() => buildWeeklyTrend(rows), [rows]);
 
   async function togglePin(r: Row) {
@@ -250,6 +265,9 @@ function FluencyJournal() {
 
   const hasWeakPoints = weakPoints.length > 0;
 
+  const resetFilters = () => { setTypeFilter("all"); setFrom(""); setTo(""); setSearch(""); setPinnedOnly(false); };
+  const hasFilters = typeFilter !== "all" || from || to || search || pinnedOnly;
+
   return (
     <div className="max-w-5xl mx-auto space-y-6 animate-in fade-in duration-300">
       <div className="flex items-center justify-between gap-3 flex-wrap">
@@ -257,14 +275,52 @@ function FluencyJournal() {
           <p className="label-mono text-[color:var(--color-gold)]">Fluency Coach</p>
           <h1 className="text-3xl font-bold mt-1">Fluency Journal</h1>
         </div>
-        <Link
-          to="/fluency"
-          className="rounded-lg px-4 py-2.5 border border-[color:var(--color-border)] hover:bg-white/5 flex items-center gap-2 text-sm"
-        >
-          <ArrowLeft size={16} /> Back to module
-        </Link>
+        <Button asChild variant="outline"><Link to="/fluency"><ArrowLeft size={16} /> Back to practice</Link></Button>
       </div>
 
+      <section className="space-y-4" aria-label="Session journal">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 className="text-lg font-semibold">Your sessions <span className="text-sm font-normal text-muted-foreground">({visibleRows.length})</span></h2>
+          <Button variant={pinnedOnly ? "secondary" : "ghost"} size="sm" aria-pressed={pinnedOnly} onClick={() => setPinnedOnly(!pinnedOnly)}><Pin size={14} /> Pinned</Button>
+        </div>
+        <div role="group" aria-label="Exercise type" className="flex flex-wrap gap-2">
+          {[
+            ["all", "All sessions"], ["retell", "Retell"], ["free_talk", "Free Talk"],
+            ["chunk_repeat", "Chunk Repeat"], ["dialogue", "Dialogue"], ["listening", "Listening"],
+          ].map(([value, label]) => (
+            <Button key={value} size="sm" variant={typeFilter === value ? "secondary" : "outline"} aria-pressed={typeFilter === value} onClick={() => setTypeFilter(value)}>{label}</Button>
+          ))}
+        </div>
+        <div className="flex flex-wrap items-end gap-3">
+          <div className="relative min-w-0 w-full sm:flex-1 sm:min-w-48">
+            <Search className="absolute left-3 top-2.5 text-muted-foreground" size={16} />
+            <Input aria-label="Search sessions" placeholder="Search topic or prompt…" value={search} onChange={(e) => setSearch(e.target.value)} className="pl-9" />
+          </div>
+          <div className="min-w-0 flex-1 sm:flex-none"><label htmlFor="journal-from" className="block mb-1 text-xs text-muted-foreground">From</label><Input id="journal-from" type="date" value={from} onChange={(e) => setFrom(e.target.value)} /></div>
+          <div className="min-w-0 flex-1 sm:flex-none"><label htmlFor="journal-to" className="block mb-1 text-xs text-muted-foreground">To</label><Input id="journal-to" type="date" value={to} onChange={(e) => setTo(e.target.value)} /></div>
+          {hasFilters && <Button variant="ghost" size="icon" title="Clear filters" aria-label="Clear filters" onClick={resetFilters}><X /></Button>}
+        </div>
+        {isLoading ? (
+          <div role="status" className="flex items-center gap-2 py-10 text-muted-foreground"><Loader2 size={18} className="animate-spin" /> Loading sessions…</div>
+        ) : isError ? (
+          <div role="alert" className="py-8 space-y-3"><p>Could not load your sessions.</p><Button variant="outline" onClick={() => refetch()}>Try again</Button></div>
+        ) : grouped.length === 0 ? (
+          <div className="py-10 text-center space-y-3 border-y border-border">
+            <BookOpen className="mx-auto text-muted-foreground" size={28} />
+            <p className="text-muted-foreground">{hasFilters ? "No sessions match your filters." : "No sessions recorded yet."}</p>
+            {hasFilters ? <Button variant="outline" onClick={resetFilters}>Clear filters</Button> : <Button asChild variant="outline"><Link to="/fluency">Start a session</Link></Button>}
+          </div>
+        ) : grouped.map(([day, list]) => (
+          <div key={day} className="space-y-2">
+            <h3 className="text-sm font-medium text-muted-foreground pt-2">{formatDay(day)} <span className="font-normal">· {list.length} {list.length === 1 ? "session" : "sessions"}</span></h3>
+            <div className="grid gap-3">{list.map((r) => <RecordingCard key={r.id} row={r} onTogglePin={togglePin} />)}</div>
+          </div>
+        ))}
+      </section>
+
+      <details className="border-t border-border pt-4 group">
+        <summary className="flex cursor-pointer list-none items-center justify-between gap-3 py-2 font-medium">Progress & learner profile <ChevronDown size={18} className="transition-transform group-open:rotate-180" /></summary>
+        <div className="space-y-5 pt-4">
       {/* ---- Coach Profile Panel ---- */}
       <div className="glass-panel p-6 space-y-5">
         <div className="flex items-start justify-between gap-4 flex-wrap">
@@ -341,74 +397,8 @@ function FluencyJournal() {
         )}
       </div>
 
-      {/* ---- Filters ---- */}
-      <div className="glass-panel-soft p-4 rounded-xl flex flex-wrap gap-3 items-end">
-        <div>
-          <label className="label-mono block mb-1">Type</label>
-          <select
-            value={typeFilter}
-            onChange={(e) => setTypeFilter(e.target.value)}
-            className="bg-black/40 border border-[color:var(--color-border)] rounded-lg px-3 py-2 text-sm"
-          >
-            <option value="all">All</option>
-            <option value="free_talk">Free Talk</option>
-            <option value="chunk_repeat">Chunk Repeat</option>
-            <option value="dialogue">Dialogue</option>
-            <option value="listening">🎧 Listening Challenge</option>
-            <option value="retell">🔁 Retell</option>
-          </select>
         </div>
-        <div>
-          <label className="label-mono block mb-1">From</label>
-          <input
-            type="date"
-            value={from}
-            onChange={(e) => setFrom(e.target.value)}
-            className="bg-black/40 border border-[color:var(--color-border)] rounded-lg px-3 py-2 text-sm"
-          />
-        </div>
-        <div>
-          <label className="label-mono block mb-1">To</label>
-          <input
-            type="date"
-            value={to}
-            onChange={(e) => setTo(e.target.value)}
-            className="bg-black/40 border border-[color:var(--color-border)] rounded-lg px-3 py-2 text-sm"
-          />
-        </div>
-      </div>
-
-      {/* ---- Pinned ---- */}
-      {pinned.length > 0 && (
-        <section className="space-y-3">
-          <h2 className="label-mono text-[color:var(--color-gold)]">📌 Pinned</h2>
-          <div className="grid gap-3">
-            {pinned.map((r) => (
-              <RecordingCard key={r.id} row={r} onTogglePin={togglePin} />
-            ))}
-          </div>
-        </section>
-      )}
-
-      {/* ---- All recordings ---- */}
-      <section className="space-y-4">
-        {grouped.length === 0 ? (
-          <div className="glass-panel p-8 text-center text-muted-foreground">
-            No recordings found for these filters.
-          </div>
-        ) : (
-          grouped.map(([day, list]) => (
-            <div key={day} className="space-y-2">
-              <h3 className="label-mono">{formatDay(day)}</h3>
-              <div className="grid gap-3">
-                {list.map((r) => (
-                  <RecordingCard key={r.id} row={r} onTogglePin={togglePin} />
-                ))}
-              </div>
-            </div>
-          ))
-        )}
-      </section>
+      </details>
     </div>
   );
 }
@@ -429,9 +419,10 @@ function RecordingCard({ row, onTogglePin }: { row: Row; onTogglePin: (r: Row) =
   }
 
   const expired = !row.storage_path;
+  const [expanded, setExpanded] = useState(false);
 
   return (
-    <div className="glass-panel p-4 space-y-2">
+    <div className="glass-panel p-4 space-y-3">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <div className="flex items-center gap-2 flex-wrap">
@@ -442,19 +433,16 @@ function RecordingCard({ row, onTogglePin }: { row: Row; onTogglePin: (r: Row) =
               <span className="label-mono text-muted-foreground">· {row.week_theme}</span>
             )}
           </div>
-          <p className="text-sm mt-1 line-clamp-2">{row.prompt_text}</p>
+          <p className={`text-sm mt-1 whitespace-pre-wrap break-words ${expanded ? "" : "line-clamp-2"}`}>{row.prompt_text}</p>
+          {row.prompt_text.length > 120 && <Button variant="link" size="sm" className="h-auto px-0 py-1 text-gold" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? "Show less" : "Show full prompt"}</Button>}
+          <div className="flex flex-wrap items-center gap-3 mt-2 text-xs text-muted-foreground">
+            <span>{new Date(row.created_at).toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" })}</span>
+            <span className="inline-flex items-center gap-1"><Clock size={12} />{Math.floor(row.duration_seconds / 60)}:{String(row.duration_seconds % 60).padStart(2, "0")}</span>
+          </div>
         </div>
-        <button
-          onClick={() => onTogglePin(row)}
-          className={`p-2 rounded-lg transition ${
-            row.pinned
-              ? "text-[color:var(--color-gold)] hover:bg-white/5"
-              : "text-muted-foreground hover:text-foreground hover:bg-white/5"
-          }`}
-          title={row.pinned ? "Unpin" : "Pin"}
-        >
+        <Button variant="ghost" size="icon" className={row.pinned ? "shrink-0 text-gold" : "shrink-0 text-muted-foreground"} onClick={() => onTogglePin(row)} aria-label={row.pinned ? "Unpin session" : "Pin session"} aria-pressed={row.pinned} title={row.pinned ? "Unpin session" : "Pin session"}>
           {row.pinned ? <Pin size={16} /> : <PinOff size={16} />}
-        </button>
+        </Button>
       </div>
 
       {row.exercise_type === "listening" ? (
@@ -466,23 +454,19 @@ function RecordingCard({ row, onTogglePin }: { row: Row; onTogglePin: (r: Row) =
       ) : (
         <>
           {expired ? (
-            <p className="text-xs text-muted-foreground italic">Recording expired (90 days)</p>
+            <p className="text-xs text-muted-foreground italic">Audio unavailable</p>
           ) : audioUrl ? (
             <audio src={audioUrl} controls className="w-full h-9" />
           ) : (
-            <button
-              onClick={loadAudio}
-              disabled={loading}
-              className="text-xs rounded-lg px-3 py-1.5 border border-[color:var(--color-border)] hover:bg-white/5"
-            >
-              {loading ? "Loading..." : "▶ Listen"}
-            </button>
+            <Button onClick={loadAudio} disabled={loading} variant="outline" size="sm">
+              {loading ? <Loader2 className="animate-spin" /> : <Play />} {loading ? "Loading…" : "Listen to recording"}
+            </Button>
           )}
 
           <div className="flex gap-2 flex-wrap pt-1">
-            <RatingBar label="Fluency" value={row.fluency_rating} color="#dc2626" />
-            <RatingBar label="Confidence" value={row.confidence_rating} color="#eab308" />
-            <RatingBar label="Hesitations" value={row.hesitation_rating} color="#94a3b8" />
+            <RatingBar label="Fluency" value={row.fluency_rating} color="var(--color-crimson)" />
+            <RatingBar label="Confidence" value={row.confidence_rating} color="var(--color-gold)" />
+            <RatingBar label="Hesitations" value={row.hesitation_rating} color="var(--color-muted-foreground)" />
           </div>
         </>
       )}
@@ -527,7 +511,7 @@ function groupByDay(rows: Row[]): [string, Row[]][] {
       d.getDate(),
     ).padStart(2, "0")}`;
     if (!map.has(day)) map.set(day, []);
-    map.get(day)!.push(r);
+    map.get(day)?.push(r);
   }
   return Array.from(map.entries());
 }

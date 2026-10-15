@@ -1,0 +1,2 @@
+- [ ] Simplify Fluency Journal browsing with search, direct exercise filters, and sessions first.
+- [ ] Verify journal interactions and recording playback using an authenticated account.
