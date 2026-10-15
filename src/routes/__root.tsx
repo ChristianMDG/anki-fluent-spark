@@ -47,7 +47,7 @@ function ErrorComponent({ error, reset }: ErrorComponentProps) {
       <div className="glass-panel max-w-md text-center p-8">
         <h1 className="text-xl font-semibold">Something went wrong</h1>
         <p className="mt-2 text-sm text-muted-foreground">
-          {error.message || "Try reloading the page."}
+          {err.message || "Try reloading the page."}
         </p>
         <div className="mt-6 flex justify-center gap-2">
           <button
