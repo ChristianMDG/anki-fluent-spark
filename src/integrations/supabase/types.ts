@@ -10,7 +10,7 @@ export type Database = {
   // Allows to automatically instantiate createClient with right options
   // instead of createClient<Database, { PostgrestVersion: 'XX' }>(URL, KEY)
   __InternalSupabase: {
-    PostgrestVersion: "14.5"
+    PostgrestVersion: "14.18"
   }
   public: {
     Tables: {
@@ -24,6 +24,7 @@ export type Database = {
           id: string
           word_count: number | null
         }
+        ComputedFields: never
         Insert: {
           confidence?: string | null
           created_at?: string | null
@@ -79,6 +80,7 @@ export type Database = {
           user_id: string
           word: string
         }
+        ComputedFields: never
         Insert: {
           card_state?: string
           cloze?: string | null
@@ -159,6 +161,7 @@ export type Database = {
           url: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: string
@@ -191,6 +194,7 @@ export type Database = {
           user_id: string
           word_or_phrase: string
         }
+        ComputedFields: never
         Insert: {
           articulation_tip: string
           challenge_category: string
@@ -224,6 +228,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           date?: string
@@ -259,6 +264,7 @@ export type Database = {
           user_id: string
           week_theme: string
         }
+        ComputedFields: never
         Insert: {
           comprehension_score?: string | null
           confidence_rating?: number | null
@@ -312,6 +318,7 @@ export type Database = {
           user_id: string
           week_theme: string
         }
+        ComputedFields: never
         Insert: {
           completed_at?: string | null
           created_at?: string
@@ -360,6 +367,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           complexity_level: number
           created_at?: string
@@ -391,6 +399,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           current_level?: Database["public"]["Enums"]["cefr_level"]
@@ -420,6 +429,7 @@ export type Database = {
           tag: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           example?: string
@@ -445,21 +455,22 @@ export type Database = {
       lessons: {
         Row: {
           card_id: string
-          content: Json
+          content: NonNullable<Json>
           created_at: string
           id: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           card_id: string
-          content: Json
+          content: NonNullable<Json>
           created_at?: string
           id?: string
           user_id: string
         }
         Update: {
           card_id?: string
-          content?: Json
+          content?: NonNullable<Json>
           created_at?: string
           id?: string
           user_id?: string
@@ -483,6 +494,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           category: string
           clear_count?: number
@@ -510,6 +522,7 @@ export type Database = {
           label: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           chunk_index: number
           created_at?: string
@@ -537,6 +550,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           font_size?: string
           line_spacing?: string
@@ -565,6 +579,7 @@ export type Database = {
           updated_at: string | null
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           book_title: string
           current_chunk_index?: number
@@ -595,6 +610,7 @@ export type Database = {
           video_id: string
           word: string
         }
+        ComputedFields: never
         Insert: {
           card_id?: string | null
           context?: string | null
@@ -646,6 +662,7 @@ export type Database = {
           watch_duration_seconds: number
           youtube_id: string | null
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           duration_seconds?: number | null
