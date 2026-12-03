@@ -134,6 +134,11 @@ interface Ctx {
   registerSlot: (el: HTMLElement | null) => void;
   seek: (delta: number) => void;
   playPause: () => void;
+  getCurrentTime: () => number | null;
+  playSegment: (start: number, end: number) => Promise<boolean>;
+  pause: () => void;
+  cancelSegment: () => void;
+  getUploadElement: () => HTMLVideoElement | null;
   sessionWatched: number;
   sessionStartAt: string | null;
 }
@@ -175,6 +180,8 @@ export function VideoPlayerProvider({ children }: { children: ReactNode }) {
   const playingRef = useRef(false);
   const cumulRef = useRef(0);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const youtubeTimeRef = useRef<number | null>(null);
+  const segmentCancelRef = useRef<(() => void) | null>(null);
 
   const setVideo = useCallback((v: PersistentVideo | null, url: string | null = null) => {
     setVideoState(v);
@@ -192,6 +199,8 @@ export function VideoPlayerProvider({ children }: { children: ReactNode }) {
 
   // Reset session tracking when video changes
   useEffect(() => {
+    segmentCancelRef.current?.();
+    youtubeTimeRef.current = null;
     if (!video) {
       setSessionStartAt(null);
       setSessionWatched(0);
@@ -221,6 +230,7 @@ export function VideoPlayerProvider({ children }: { children: ReactNode }) {
     const onLoad = () => send();
     iframe.addEventListener("load", onLoad);
     const onMsg = (e: MessageEvent) => {
+      if (e.source !== iframe.contentWindow) return;
       try {
         const d = typeof e.data === "string" ? JSON.parse(e.data) : e.data;
         if (d?.info?.playerState !== undefined) {
@@ -228,6 +238,7 @@ export function VideoPlayerProvider({ children }: { children: ReactNode }) {
           setIsPlaying(d.info.playerState === 1);
         }
         if (d?.info?.currentTime !== undefined) {
+          if (typeof d.info.currentTime === "number") youtubeTimeRef.current = d.info.currentTime;
           (window as unknown as { __ytTime: number }).__ytTime = d.info.currentTime;
         }
       } catch {
@@ -343,6 +354,63 @@ export function VideoPlayerProvider({ children }: { children: ReactNode }) {
     }
   }, [video?.source_type]);
 
+  const getCurrentTime = useCallback((): number | null => {
+    if (video?.source_type === "upload") return videoRef.current?.currentTime ?? null;
+    if (video?.source_type === "youtube") return youtubeTimeRef.current;
+    return null;
+  }, [video?.source_type]);
+
+  const pause = useCallback(() => {
+    if (video?.source_type === "upload") videoRef.current?.pause();
+    if (video?.source_type === "youtube") iframeRef.current?.contentWindow?.postMessage(
+      JSON.stringify({ event: "command", func: "pauseVideo", args: [] }), "https://www.youtube.com",
+    );
+  }, [video?.source_type]);
+
+  const cancelSegment = useCallback(() => { segmentCancelRef.current?.(); }, []);
+  const getUploadElement = useCallback(() => videoRef.current, []);
+  useEffect(() => () => { segmentCancelRef.current?.(); }, []);
+
+  const playSegment = useCallback((start: number, end: number): Promise<boolean> => {
+    segmentCancelRef.current?.();
+    if (!video || video.source_type === "facebook" || !Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start) return Promise.resolve(false);
+    return new Promise((resolve) => {
+      let interval: ReturnType<typeof setInterval> | null = null;
+      let timeout: ReturnType<typeof setTimeout> | null = null;
+      let settled = false;
+      let reachedStart = false;
+      const finish = (ok: boolean) => {
+        if (settled) return;
+        settled = true;
+        if (interval) clearInterval(interval);
+        if (timeout) clearTimeout(timeout);
+        pause();
+        segmentCancelRef.current = null;
+        resolve(ok);
+      };
+      segmentCancelRef.current = () => finish(false);
+      timeout = setTimeout(() => finish(false), (end - start + 15) * 1000);
+      interval = setInterval(() => {
+        const time = getCurrentTime();
+        if (time === null) return;
+        if (time >= start - 0.25 && time < start + 2) reachedStart = true;
+        if (reachedStart && time >= end - 0.04) finish(true);
+      }, 40);
+      if (video.source_type === "upload") {
+        const el = videoRef.current;
+        if (!el || end > el.duration + 0.1) return finish(false);
+        el.currentTime = start;
+        void el.play().catch(() => finish(false));
+      } else {
+        const win = iframeRef.current?.contentWindow;
+        if (!win) return finish(false);
+        youtubeTimeRef.current = null;
+        win.postMessage(JSON.stringify({ event: "command", func: "seekTo", args: [start, true] }), "https://www.youtube.com");
+        win.postMessage(JSON.stringify({ event: "command", func: "playVideo", args: [] }), "https://www.youtube.com");
+      }
+    });
+  }, [video, pause, getCurrentTime]);
+
   // Reposition loop: mirror slotEl bounds, else mini bottom-right
   useEffect(() => {
     if (!video) return;
@@ -390,6 +458,11 @@ export function VideoPlayerProvider({ children }: { children: ReactNode }) {
       registerSlot,
       seek,
       playPause,
+      getCurrentTime,
+      playSegment,
+      pause,
+      cancelSegment,
+      getUploadElement,
       sessionWatched,
       sessionStartAt,
     }),
@@ -401,6 +474,11 @@ export function VideoPlayerProvider({ children }: { children: ReactNode }) {
       registerSlot,
       seek,
       playPause,
+      getCurrentTime,
+      playSegment,
+      pause,
+      cancelSegment,
+      getUploadElement,
       sessionWatched,
       sessionStartAt,
     ],
@@ -434,6 +512,7 @@ export function VideoPlayerProvider({ children }: { children: ReactNode }) {
               <video
                 key={video.id}
                 ref={videoRef}
+                crossOrigin="anonymous"
                 src={uploadedUrl}
                 controls
                 className="w-full h-full block object-contain bg-black"

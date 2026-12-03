@@ -1,2 +1,5 @@
-- [ ] Simplify Fluency Journal browsing with search, direct exercise filters, and sessions first.
-- [ ] Verify journal interactions and recording playback using an authenticated account.
+- [x] Simplify Fluency Journal browsing with search, direct exercise filters, and sessions first.
+- [ ] Add cancellable segment playback to the persistent player.
+- [ ] Add Record & compare: recording modes, A/B listening, rhythm, word alignment, pitch overlay, and cleanup.
+- [ ] Save attempts and show segment progress and Shadowing journal entries.
+- [ ] Verify recording, playback, saving, source restrictions, permissions, and rules tests.

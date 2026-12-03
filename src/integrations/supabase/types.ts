@@ -249,6 +249,7 @@ export type Database = {
       }
       fluency_recordings: {
         Row: {
+          accuracy: number | null
           comprehension_score: string | null
           confidence_rating: number | null
           created_at: string
@@ -259,13 +260,19 @@ export type Database = {
           id: string
           pinned: boolean
           prompt_text: string
+          rhythm_ratio: number | null
+          segment_end: number | null
+          segment_start: number | null
           session_id: string | null
+          source_video_id: string | null
           storage_path: string | null
+          target_text: string | null
           user_id: string
           week_theme: string
         }
         ComputedFields: never
         Insert: {
+          accuracy?: number | null
           comprehension_score?: string | null
           confidence_rating?: number | null
           created_at?: string
@@ -276,12 +283,18 @@ export type Database = {
           id?: string
           pinned?: boolean
           prompt_text?: string
+          rhythm_ratio?: number | null
+          segment_end?: number | null
+          segment_start?: number | null
           session_id?: string | null
+          source_video_id?: string | null
           storage_path?: string | null
+          target_text?: string | null
           user_id: string
           week_theme?: string
         }
         Update: {
+          accuracy?: number | null
           comprehension_score?: string | null
           confidence_rating?: number | null
           created_at?: string
@@ -292,8 +305,13 @@ export type Database = {
           id?: string
           pinned?: boolean
           prompt_text?: string
+          rhythm_ratio?: number | null
+          segment_end?: number | null
+          segment_start?: number | null
           session_id?: string | null
+          source_video_id?: string | null
           storage_path?: string | null
+          target_text?: string | null
           user_id?: string
           week_theme?: string
         }
@@ -303,6 +321,13 @@ export type Database = {
             columns: ["session_id"]
             isOneToOne: false
             referencedRelation: "fluency_sessions"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "fluency_recordings_source_video_id_fkey"
+            columns: ["source_video_id"]
+            isOneToOne: false
+            referencedRelation: "shadowing_videos"
             referencedColumns: ["id"]
           },
         ]

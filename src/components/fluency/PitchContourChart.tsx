@@ -14,8 +14,9 @@ import {
   type PitchAnalysisResult,
 } from "@/lib/pitch-analyzer";
 
-export function PitchContourChart({ blob }: { blob: Blob | null }) {
+export function PitchContourChart({ blob, referenceBlob = null, normalized = false, framed = true }: { blob: Blob | null; referenceBlob?: Blob | null; normalized?: boolean; framed?: boolean }) {
   const [analysis, setAnalysis] = useState<PitchAnalysisResult | null>(null);
+  const [reference, setReference] = useState<PitchAnalysisResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [prefersReducedMotion, setPrefersReducedMotion] = useState(false);
@@ -58,10 +59,34 @@ export function PitchContourChart({ blob }: { blob: Blob | null }) {
     };
   }, [blob]);
 
+  useEffect(() => {
+    let active = true;
+    setReference(null);
+    if (referenceBlob) void analyzePitchContour(referenceBlob).then(result => {
+      if (active) setReference(result);
+    }).catch(() => { /* Learner contour stays usable if the reference is silent. */ });
+    return () => { active = false; };
+  }, [referenceBlob]);
+
+  const normalizedSeries = (result: PitchAnalysisResult | null) => {
+    if (!result) return [];
+    const voiced = result.data.filter(point => point.pitch !== null);
+    const start = voiced[0]?.time ?? 0;
+    const end = voiced[voiced.length - 1]?.time ?? 1;
+    return Array.from({ length: 101 }, (_, index) => {
+      const time = start + (end - start) * index / 100;
+      const nearest = result.data.reduce((best, point) => Math.abs(point.time - time) < Math.abs(best.time - time) ? point : best, result.data[0]);
+      return nearest?.pitch ?? null;
+    });
+  };
+  const learnerSeries = normalized ? normalizedSeries(analysis) : [];
+  const referenceSeries = normalized ? normalizedSeries(reference) : [];
+  const chartData = normalized ? learnerSeries.map((pitch, index) => ({ timeLabel: `${index}%`, pitch, reference: referenceSeries[index] ?? null })) : analysis?.data;
+
   if (!blob) return null;
 
   return (
-    <div className="glass-panel p-4 space-y-3 mt-3">
+    <div className={framed ? "glass-panel p-4 space-y-3 mt-3" : "space-y-3 mt-3"}>
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2 label-mono text-[color:var(--color-gold)]">
           <Activity size={15} /> Intonation & Pitch Contour
@@ -85,7 +110,7 @@ export function PitchContourChart({ blob }: { blob: Blob | null }) {
           <div className="h-36 -mx-2">
             <ResponsiveContainer width="100%" height="100%">
               <LineChart
-                data={analysis.data}
+                data={chartData}
                 margin={{ top: 10, right: 10, left: -25, bottom: 0 }}
               >
                 <CartesianGrid stroke="rgba(255,255,255,0.06)" vertical={false} />
@@ -106,26 +131,28 @@ export function PitchContourChart({ blob }: { blob: Blob | null }) {
                     borderRadius: 8,
                     fontSize: 11,
                   }}
-                  formatter={(value) => {
+                  formatter={(value, name) => {
                     const num = typeof value === "number" ? value : null;
-                    return num != null ? [`${num} Hz`, "Learner Pitch"] : ["Silence / Unvoiced", "Pitch"];
+                    return num != null ? [`${num} Hz`, name] : ["Silence / Unvoiced", name];
                   }}
                 />
                 <Line
                   connectNulls={false}
                   type="monotone"
                   dataKey="pitch"
-                  name="Pitch (Hz)"
-                  stroke="#dc2626"
+                  name="You"
+                  stroke="var(--color-crimson)"
                   strokeWidth={2}
                   dot={false}
                   isAnimationActive={!prefersReducedMotion}
                 />
+                {reference && <Line connectNulls={false} type="monotone" dataKey="reference" name="Original" stroke="var(--color-gold)" strokeWidth={2} dot={false} isAnimationActive={!prefersReducedMotion} />}
               </LineChart>
             </ResponsiveContainer>
           </div>
 
-          <div
+          {normalized && <p className="text-xs text-muted-foreground"><span className="text-crimson">You</span>{reference && <> · <span className="text-gold">Original</span></>} · Relative time (0–100%)</p>}
+          {!normalized && <div
             className={`rounded-lg px-3.5 py-2.5 border text-xs flex items-center gap-2.5 ${
               analysis.isFlat
                 ? "border-amber-500/30 bg-amber-500/10 text-amber-300"
@@ -138,7 +165,7 @@ export function PitchContourChart({ blob }: { blob: Blob | null }) {
               <Sparkles size={16} className="shrink-0 text-emerald-400" />
             )}
             <span className="leading-snug">{analysis.hint}</span>
-          </div>
+          </div>}
         </div>
       ) : null}
     </div>
