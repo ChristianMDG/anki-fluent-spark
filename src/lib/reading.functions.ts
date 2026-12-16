@@ -1,6 +1,5 @@
 import { createServerFn } from "@tanstack/react-start";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
-import { supabase } from "@/integrations/supabase/client";
 import { z } from "zod";
 
 const AI_URL = "https://ai.gateway.lovable.dev/v1/chat/completions";
@@ -465,10 +464,10 @@ export const getOrEstimateBookMetadata = createServerFn({ method: "POST" })
         })
         .parse(d),
   )
-  .handler(async ({ data }): Promise<BookMetadataResult> => {
-    // 1. Check Supabase cache table
+  .handler(async ({ data, context }): Promise<BookMetadataResult> => {
+    // 1. Check the shared cache through the authenticated user's access rules.
     try {
-      const { data: cached } = await supabase
+      const { data: cached } = await context.supabase
         .from("book_level_estimates")
         .select("estimated_level, confidence, description, word_count")
         .eq("gutenberg_book_id", data.bookId)
@@ -532,9 +531,10 @@ export const getOrEstimateBookMetadata = createServerFn({ method: "POST" })
       /* fallback defaults */
     }
 
-    // 3. Cache result in Supabase
+    // 3. Only the authenticated server function may update the shared cache.
     try {
-      await supabase.from("book_level_estimates").upsert(
+      const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+      await supabaseAdmin.from("book_level_estimates").upsert(
         {
           gutenberg_book_id: data.bookId,
           estimated_level: estLevel,
@@ -563,10 +563,10 @@ export const fetchBatchBookLevels = createServerFn({ method: "POST" })
     (d: { bookIds: number[] }) =>
       z.object({ bookIds: z.array(z.number().int().positive()) }).parse(d),
   )
-  .handler(async ({ data }) => {
+  .handler(async ({ data, context }) => {
     if (data.bookIds.length === 0) return { estimates: {} };
     try {
-      const { data: rows } = await supabase
+      const { data: rows } = await context.supabase
         .from("book_level_estimates")
         .select("gutenberg_book_id, estimated_level")
         .in("gutenberg_book_id", data.bookIds);
