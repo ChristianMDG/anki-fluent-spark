@@ -1,7 +1,9 @@
-import { useEffect, useState } from "react";
+import { useId, useRef } from "react";
 import { createPortal } from "react-dom";
 import { X, Volume2, Book, Loader2 } from "lucide-react";
-import { examplesToHtml } from "@/lib/parse-card";
+import { examplesToHtml, safeBasicHtml } from "@/lib/parse-card";
+import { speakEnglish } from "@/lib/speech";
+import { useDialogA11y } from "@/hooks/use-dialog-a11y";
 import type { CardRow } from "./VocabCard";
 
 interface Props {
@@ -12,15 +14,6 @@ interface Props {
   onClose: () => void;
 }
 
-function speak(text: string) {
-  if (typeof window === "undefined" || !window.speechSynthesis) return;
-  const u = new SpeechSynthesisUtterance(text);
-  u.lang = "en-US";
-  u.rate = 0.9;
-  window.speechSynthesis.cancel();
-  window.speechSynthesis.speak(u);
-}
-
 export function VocabPreviewModal({
   word,
   card,
@@ -28,16 +21,12 @@ export function VocabPreviewModal({
   onOpenFullLesson,
   onClose,
 }: Props) {
-  const [mounted, setMounted] = useState(false);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const titleId = useId();
 
-  useEffect(() => {
-    setMounted(true);
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  useDialogA11y({ containerRef: dialogRef, onClose });
 
-  if (!mounted || typeof document === "undefined") return null;
+  if (typeof document === "undefined") return null;
 
   const displayWord = card?.word || word;
 
@@ -48,11 +37,19 @@ export function VocabPreviewModal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="glass-panel w-full max-w-lg mx-auto flex flex-col overflow-hidden relative shadow-2xl animate-in zoom-in-95 duration-200 motion-reduce:animate-none">
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        className="glass-panel w-full max-w-lg mx-auto flex flex-col overflow-hidden relative shadow-2xl animate-in zoom-in-95 duration-200 motion-reduce:animate-none"
+      >
         {/* Header */}
         <header className="flex items-center justify-between p-4 md:p-5 border-b border-[color:var(--color-border)] bg-black/40 backdrop-blur">
           <div className="flex items-center gap-3 min-w-0">
-            <h2 className="text-xl md:text-2xl font-bold text-white truncate">{displayWord}</h2>
+            <h2 id={titleId} className="text-xl md:text-2xl font-bold text-white truncate">
+              {displayWord}
+            </h2>
             {card?.level && (
               <span className="label-mono text-xs text-[color:var(--color-gold)] border border-[color:var(--color-gold)]/40 bg-[color:var(--color-gold)]/10 rounded px-2 py-0.5 shrink-0">
                 {card.level}
@@ -63,8 +60,10 @@ export function VocabPreviewModal({
             )}
             {card && (
               <button
-                onClick={() => speak(displayWord)}
+                type="button"
+                onClick={() => speakEnglish(displayWord)}
                 title="Pronounce"
+                aria-label={`Pronounce ${displayWord}`}
                 className="p-1.5 rounded-md text-muted-foreground hover:text-[color:var(--color-gold)] hover:bg-white/5 transition shrink-0"
               >
                 <Volume2 size={16} />
@@ -72,6 +71,8 @@ export function VocabPreviewModal({
             )}
           </div>
           <button
+            type="button"
+            data-autofocus
             onClick={onClose}
             className="p-2 text-muted-foreground hover:text-white hover:bg-white/10 rounded-lg transition shrink-0"
             aria-label="Close modal"
@@ -105,7 +106,7 @@ export function VocabPreviewModal({
                   </p>
                   <p
                     className="text-sm text-[color:var(--color-gold)] leading-relaxed"
-                    dangerouslySetInnerHTML={{ __html: card.french }}
+                    dangerouslySetInnerHTML={{ __html: safeBasicHtml(card.french) }}
                   />
                 </section>
               )}
@@ -123,7 +124,9 @@ export function VocabPreviewModal({
               )}
             </div>
           ) : (
-            <p className="text-sm text-muted-foreground text-center py-6">Card details unavailable.</p>
+            <p className="text-sm text-muted-foreground text-center py-6">
+              Card details unavailable.
+            </p>
           )}
         </div>
 
@@ -131,12 +134,14 @@ export function VocabPreviewModal({
         {card && (
           <footer className="p-4 border-t border-[color:var(--color-border)] bg-black/30 backdrop-blur flex items-center justify-between gap-3">
             <button
+              type="button"
               onClick={onOpenFullLesson}
               className="btn-crimson rounded-lg px-4 py-2 text-xs font-semibold flex items-center gap-1.5 shadow-[0_0_15px_rgba(237,28,36,0.2)] transition"
             >
               <Book size={14} /> Open full lesson →
             </button>
             <button
+              type="button"
               onClick={onClose}
               className="rounded-lg px-3 py-2 text-xs border border-[color:var(--color-border)] text-muted-foreground hover:text-foreground hover:bg-white/5 transition"
             >
@@ -146,6 +151,6 @@ export function VocabPreviewModal({
         )}
       </div>
     </div>,
-    document.body
+    document.body,
   );
 }

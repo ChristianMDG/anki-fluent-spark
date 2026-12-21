@@ -24,7 +24,7 @@ export function VirtualCardGrid({
   layoutTick = 0,
 }: {
   cards: CardRow[];
-  onDelete: (id: string) => void;
+  onDelete: (id: string) => void | Promise<void>;
   layoutTick?: number;
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null);

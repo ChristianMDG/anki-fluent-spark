@@ -3,14 +3,11 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { VocabCard, CardRow } from "@/components/VocabCard";
-import { fetchDueQueue, QUERY_FRESHNESS } from "@/lib/queries";
+import { fetchDueQueue, QUERY_FRESHNESS, deleteCardById } from "@/lib/queries";
+import { invalidateCardAggregates, removeLibraryCardFromCache } from "@/lib/card-cache";
 import { afterPaint, perfMark, perfMeasure } from "@/lib/perf";
-import {
-  gradeCard,
-  previewFsrsGrades,
-  AnkiGrade,
-  FSRSCardFields,
-} from "@/lib/fsrs-scheduler";
+import { gradeCard, previewFsrsGrades, AnkiGrade, FSRSCardFields } from "@/lib/fsrs-scheduler";
+import { getCardLifecycleStatus } from "@/lib/library";
 import { CheckCircle2, RotateCcw, Library, Clock, Play, Undo2 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -126,6 +123,7 @@ function ReviewPage() {
         fsrs_last_review: result.fsrs_last_review,
         due_at: result.due_at,
         last_reviewed_at: result.last_reviewed_at,
+        repetitions: result.repetitions,
       };
 
       // Update row in Supabase
@@ -139,6 +137,7 @@ function ReviewPage() {
           fsrs_last_review: result.fsrs_last_review,
           due_at: result.due_at,
           last_reviewed_at: result.last_reviewed_at,
+          repetitions: result.repetitions,
         })
         .eq("id", currentCard.id);
 
@@ -163,7 +162,7 @@ function ReviewPage() {
       setCompletedCount((prev) => prev + 1);
 
       qc.invalidateQueries({ queryKey: ["cards"] });
-      qc.invalidateQueries({ queryKey: ["stats"] });
+      invalidateCardAggregates(qc);
     } catch (err) {
       setUndoSnapshot(null);
       toast.error(
@@ -194,6 +193,7 @@ function ReviewPage() {
           fsrs_last_review: previousCard.fsrs_last_review ?? null,
           due_at: previousCard.due_at ?? new Date().toISOString(),
           last_reviewed_at: previousCard.last_reviewed_at ?? null,
+          repetitions: previousCard.repetitions ?? 0,
         })
         .eq("id", previousCard.id);
 
@@ -212,7 +212,7 @@ function ReviewPage() {
       toast.success(`Undid review for "${previousCard.word}"`);
 
       qc.invalidateQueries({ queryKey: ["cards"] });
-      qc.invalidateQueries({ queryKey: ["stats"] });
+      invalidateCardAggregates(qc);
     } catch (err) {
       toast.error("An error occurred restoring card state.");
     } finally {
@@ -220,11 +220,19 @@ function ReviewPage() {
     }
   }
 
-  function handleCardDelete() {
+  async function handleCardDelete() {
     if (!currentCard) return;
-    setQueue((prevQueue) => (prevQueue ?? []).filter((c) => c.id !== currentCard.id));
-    qc.invalidateQueries({ queryKey: ["cards"] });
-    qc.invalidateQueries({ queryKey: ["stats"] });
+    const cardId = currentCard.id;
+    try {
+      await deleteCardById(cardId);
+      removeLibraryCardFromCache(qc, cardId);
+      setQueue((prevQueue) => (prevQueue ?? []).filter((c) => c.id !== cardId));
+      qc.invalidateQueries({ queryKey: ["cards"] });
+      invalidateCardAggregates(qc);
+      toast.success("Card deleted");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not delete the card.");
+    }
   }
 
   // Force review immediately if waiting
@@ -262,13 +270,11 @@ function ReviewPage() {
     let reviewCount = 0;
 
     for (const card of queue) {
-      const state = card.fsrs_state ?? "new";
-      if (state === "new") {
-        newCount++;
-      } else if (state === "learning" || state === "relearning") {
-        learningCount++;
-      } else if (state === "review") {
+      const status = getCardLifecycleStatus(card);
+      if (status === "review" || status === "mastered") {
         reviewCount++;
+      } else if (status === "learning") {
+        learningCount++;
       } else {
         newCount++;
       }
@@ -321,7 +327,7 @@ function ReviewPage() {
             <p className="text-neutral-400 text-sm max-w-md mx-auto leading-relaxed">
               {completedCount > 0
                 ? `Awesome work! You completed ${completedCount} review step${completedCount > 1 ? "s" : ""} in this sitting. No cards pending right now.`
-                : "No cards are currently due for review. Check back later or generate new vocabulary cards!"}
+                : "No cards are queued for review. Start learning a word in Library to add it to your review queue."}
             </p>
           </div>
 
@@ -433,7 +439,8 @@ function ReviewPage() {
               ⏳ Next card in {formatCountdown(timeRemainingMs)}
             </h2>
             <p className="text-xs text-neutral-400 max-w-md mx-auto leading-relaxed">
-              This card will come back for another look soon — matching how spaced repetition really works.
+              This card will come back for another look soon — matching how spaced repetition really
+              works.
             </p>
           </div>
 

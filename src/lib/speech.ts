@@ -43,3 +43,13 @@ export function getSpeechRecognitionCtor(): (new () => SpeechRecognitionLike) | 
   };
   return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
 }
+
+/** Speak an English word/sentence with the browser voice (no-op on the server). */
+export function speakEnglish(text: string, rate = 0.9): void {
+  if (typeof window === "undefined" || !window.speechSynthesis || !text.trim()) return;
+  const utterance = new SpeechSynthesisUtterance(text);
+  utterance.lang = "en-US";
+  utterance.rate = rate;
+  window.speechSynthesis.cancel();
+  window.speechSynthesis.speak(utterance);
+}

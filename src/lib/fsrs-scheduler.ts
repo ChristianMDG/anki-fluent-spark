@@ -34,6 +34,7 @@ export interface FSRSCalculationResult {
   fsrs_last_review: string;
   due_at: string;
   last_reviewed_at: string;
+  repetitions: number;
 }
 
 // Configured FSRS Parameters as specified
@@ -114,6 +115,7 @@ export function fromFsrsCard(fsrsCard: FSRSCard, now: Date = new Date()): FSRSCa
     fsrs_last_review: fsrsCard.last_review ? fsrsCard.last_review.toISOString() : now.toISOString(),
     due_at: fsrsCard.due.toISOString(),
     last_reviewed_at: now.toISOString(),
+    repetitions: fsrsCard.reps,
   };
 }
 

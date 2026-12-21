@@ -3,6 +3,7 @@ import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { z } from "zod";
 import type { CardSourceType } from "@/components/VocabCard";
 import { parseCard } from "./parse-card";
+import { isMissingColumnError } from "./postgrest-errors";
 
 export interface FullLesson {
   explanation: string;
@@ -55,8 +56,6 @@ Question: [question naturelle]
 Answer: [réponse modèle]
 Question: [deuxième question]
 Answer: [deuxième réponse]
-TAGS
-[2 à 4 tags en français séparés par des virgules, choisis parmi ou inspirés de : Entretien, Quotidien, Tech, Voyage, Académique, Business, Émotion, Nature, Culture, Santé, Sport. Choisis les tags les plus pertinents pour le contexte d'usage du mot.]
 
 Respecte cet ordre et ces en-têtes à la lettre près.`;
 
@@ -149,30 +148,38 @@ export const generateVocabCard = createServerFn({ method: "POST" })
     if (!parsed.word) parsed.word = data.word;
     if (data.level && !parsed.level) parsed.level = data.level;
 
-    const { data: inserted, error } = await supabase
+    const cardRow = {
+      user_id: userId,
+      word: parsed.word,
+      ipa: parsed.ipa,
+      pos: parsed.pos,
+      level: parsed.level,
+      definition: parsed.definition,
+      french: parsed.french,
+      grammar: parsed.grammar,
+      examples: parsed.examples,
+      cloze: parsed.cloze,
+      speaking_q1: parsed.speaking_q1,
+      speaking_a1: parsed.speaking_a1,
+      speaking_q2: parsed.speaking_q2,
+      speaking_a2: parsed.speaking_a2,
+    };
+    const provenanceRow = {
+      source_type: data.sourceType ?? null,
+      source_ref: data.sourceRef || null,
+      source_context: data.sourceContext || null,
+    };
+
+    let result = await supabase
       .from("cards")
-      .insert({
-        user_id: userId,
-        word: parsed.word,
-        ipa: parsed.ipa,
-        pos: parsed.pos,
-        level: parsed.level,
-        definition: parsed.definition,
-        french: parsed.french,
-        grammar: parsed.grammar,
-        examples: parsed.examples,
-        cloze: parsed.cloze,
-        speaking_q1: parsed.speaking_q1,
-        speaking_a1: parsed.speaking_a1,
-        speaking_q2: parsed.speaking_q2,
-        speaking_a2: parsed.speaking_a2,
-        tags: parsed.tags,
-        source_type: data.sourceType ?? null,
-        source_ref: data.sourceRef || null,
-        source_context: data.sourceContext || null,
-      })
+      .insert({ ...cardRow, ...provenanceRow })
       .select()
       .single();
+    if (result.error && isMissingColumnError(result.error)) {
+      // Provenance columns are optional until their migration is applied.
+      result = await supabase.from("cards").insert(cardRow).select().single();
+    }
+    const { data: inserted, error } = result;
     if (error) throw new Error(error.message);
     return inserted;
   });

@@ -15,10 +15,10 @@ import { VocabPreviewModal } from "@/components/VocabPreviewModal";
 import { FullLessonModal } from "@/components/FullLessonModal";
 import type { CardRow, CardSourceType } from "@/components/VocabCard";
 import { generateVocabCard } from "@/lib/vocab.functions";
-import { supabase } from "@/integrations/supabase/client";
 import { useVideoPlayer } from "@/lib/video-player-context";
 import { useQuickAdd } from "@/lib/quick-add-context";
-import { toLibraryListRow } from "@/lib/queries";
+import { findExistingCardByWord } from "@/lib/queries";
+import { invalidateCardAggregates, prependLibraryCard } from "@/lib/card-cache";
 
 interface LessonTarget {
   cardId: string;
@@ -82,22 +82,12 @@ export function QuickAddHost() {
     e.preventDefault();
     const cleanWord = word.trim();
     if (!cleanWord || submitting) return;
-    const normalized = cleanWord.toLowerCase();
     setSubmitting(true);
     setExistingCard(null);
     try {
       // Duplicate check before calling the AI: case-insensitive exact match on
       // the normalized word (trim + lowercase).
-      const escaped = normalized.replace(/[\\%_]/g, "\\$&");
-      const { data: matches, error: lookupError } = await supabase
-        .from("cards")
-        .select("*")
-        .ilike("word", escaped)
-        .limit(10);
-      if (lookupError) throw lookupError;
-      const existing = ((matches ?? []) as CardRow[]).find(
-        (c) => c.word.trim().toLowerCase() === normalized,
-      );
+      const existing = await findExistingCardByWord(cleanWord);
       if (existing) {
         setExistingCard(existing);
         return;
@@ -114,14 +104,8 @@ export function QuickAddHost() {
 
       // Optimistically prepend to the Library list cache so the new word shows
       // immediately in the newest-first list, then refresh the derived queries.
-      qc.setQueryData<CardRow[]>(["cards", "list"], (old) => {
-        if (!old) return old;
-        return [toLibraryListRow(card), ...old.filter((c) => c.id !== card.id)];
-      });
-      qc.invalidateQueries({ queryKey: ["cards"] });
-      qc.invalidateQueries({ queryKey: ["stats"] });
-      qc.invalidateQueries({ queryKey: ["daily_count"] });
-      qc.invalidateQueries({ queryKey: ["module-status"] });
+      prependLibraryCard(qc, card);
+      invalidateCardAggregates(qc);
 
       setOpen(false);
       setWord("");
@@ -162,7 +146,10 @@ export function QuickAddHost() {
             )}
 
             <div className="space-y-1.5">
-              <label htmlFor="quick-add-word" className="label-mono text-[10px] text-muted-foreground">
+              <label
+                htmlFor="quick-add-word"
+                className="label-mono text-[10px] text-muted-foreground"
+              >
                 Word or expression
               </label>
               <input
@@ -182,7 +169,10 @@ export function QuickAddHost() {
             </div>
 
             <div className="space-y-1.5">
-              <label htmlFor="quick-add-context" className="label-mono text-[10px] text-muted-foreground">
+              <label
+                htmlFor="quick-add-context"
+                className="label-mono text-[10px] text-muted-foreground"
+              >
                 Where did you see it? <span className="opacity-60">(optional sentence)</span>
               </label>
               <textarea

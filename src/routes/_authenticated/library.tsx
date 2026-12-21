@@ -2,16 +2,37 @@ import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useServerFn } from "@tanstack/react-start";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { supabase } from "@/integrations/supabase/client";
 import { generateVocabCard } from "@/lib/vocab.functions";
 import { VocabCard, type CardRow } from "@/components/VocabCard";
 import { VirtualCardGrid } from "@/components/VirtualCardGrid";
 import {
+  deleteAllCards,
+  deleteCardById,
   fetchCardsByIds,
   fetchLibraryCards,
-  fetchLibraryCounts,
+  findExistingCardByWord,
+  markCardsExported,
   QUERY_FRESHNESS,
 } from "@/lib/queries";
+import {
+  clearLibraryCaches,
+  invalidateCardAggregates,
+  invalidateExportBadges,
+  markCardsExportedInCache,
+  prependLibraryCard,
+  removeLibraryCardFromCache,
+} from "@/lib/card-cache";
+import {
+  filterLibraryCards,
+  groupCardsByLevel,
+  librarySearchSchema,
+  sortLibraryCards,
+  summarizeLibrary,
+  type LibraryFilter,
+  type LibrarySearch,
+  type LibrarySort,
+  type LibraryView,
+} from "@/lib/library";
 import { afterPaint, perfMark, perfMeasure } from "@/lib/perf";
 import { toast } from "sonner";
 import {
@@ -27,61 +48,76 @@ import {
   ChevronsUpDown,
   AlertTriangle,
   Download,
+  Flag,
 } from "lucide-react";
 import { confirmDialog } from "@/components/ConfirmDialog";
-import { downloadTsv } from "@/lib/tsv-export";
-import { z } from "zod";
-
-const generateSearch = z.object({
-  review: z.enum(["1"]).optional(),
-});
+import { downloadTsv, toExportableCard } from "@/lib/tsv-export";
 
 export const Route = createFileRoute("/_authenticated/library")({
   loader: async ({ context }) => {
-    await Promise.all([
-      context.queryClient.ensureQueryData({
-        queryKey: ["cards", "list"],
-        queryFn: fetchLibraryCards,
-      }),
-      context.queryClient.ensureQueryData({
-        queryKey: ["cards", "library-counts"],
-        queryFn: fetchLibraryCounts,
-      }),
-    ]);
+    await context.queryClient.ensureQueryData({
+      queryKey: ["cards", "list"],
+      queryFn: fetchLibraryCards,
+    });
   },
   component: GeneratePage,
-  validateSearch: (s) => generateSearch.parse(s),
+  validateSearch: (s) => librarySearchSchema.parse(s),
 });
 
-const LEVEL_ORDER = ["A1", "A2", "B1", "B2", "C1", "C2", "Other"];
-type SortMode = "recent" | "alpha";
+function canAutofocusComposer(): boolean {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
+  return window.matchMedia("(min-width: 768px) and (pointer: fine)").matches;
+}
 
 function GeneratePage() {
   const genFn = useServerFn(generateVocabCard);
   const qc = useQueryClient();
   const navigate = useNavigate();
   const search = Route.useSearch();
-  const reviewOnly = search.review === "1";
+  const view: LibraryView = search.view ?? "all";
+  const filter: LibraryFilter = search.filter ?? "all";
+  const sort: LibrarySort = search.sort ?? "recent";
+  const dueOnly = search.due === "1";
+  const flaggedOnly = search.review === "1";
+  const urlQuery = search.q ?? "";
+
   const inputRef = useRef<HTMLInputElement>(null);
   const [word, setWord] = useState("");
   const [currentCard, setCurrentCard] = useState<CardRow | null>(null);
-  const [q, setQ] = useState("");
-  const [debouncedQ, setDebouncedQ] = useState("");
-  const [filter, setFilter] = useState<"all" | "queued" | "exported">("all");
-  const [sort, setSort] = useState<SortMode>("recent");
-  const [openGroups, setOpenGroups] = useState<Set<string>>(new Set());
+  const [q, setQ] = useState(urlQuery);
+  const [debouncedQ, setDebouncedQ] = useState(urlQuery);
+  const [closedGroups, setClosedGroups] = useState<Set<string>>(new Set());
+  const [exporting, setExporting] = useState(false);
+  const [clearing, setClearing] = useState(false);
   const [layoutTick, setLayoutTick] = useState(0);
   const libraryPerfDone = useRef(false);
 
   useEffect(() => {
-    inputRef.current?.focus();
+    if (canAutofocusComposer()) inputRef.current?.focus({ preventScroll: true });
     perfMark("library:mount");
   }, []);
 
+  // Keep local search input in sync with external URL changes (back/forward,
+  // shared links) without clobbering whitespace the user is still typing.
   useEffect(() => {
-    const timer = setTimeout(() => setDebouncedQ(q), 250);
+    setQ((prev) => (prev.trim() === urlQuery ? prev : urlQuery));
+    setDebouncedQ(urlQuery);
+  }, [urlQuery]);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedQ(q);
+      const nextQ = q.trim();
+      if (nextQ !== (search.q ?? "")) {
+        navigate({
+          to: "/library",
+          search: (prev) => ({ ...prev, q: nextQ || undefined }),
+          replace: true,
+        });
+      }
+    }, 250);
     return () => clearTimeout(timer);
-  }, [q]);
+  }, [q, search.q, navigate]);
 
   // Keep other sections' virtualizers aligned when the viewport width changes.
   useEffect(() => {
@@ -104,13 +140,6 @@ function GeneratePage() {
     placeholderData: keepPreviousData,
   });
 
-  const counts = useQuery({
-    queryKey: ["cards", "library-counts"],
-    queryFn: fetchLibraryCounts,
-    staleTime: QUERY_FRESHNESS.default,
-    placeholderData: keepPreviousData,
-  });
-
   // Dev-only perf: time from Library mount until the first virtualized rows paint.
   useEffect(() => {
     if (!history.data || libraryPerfDone.current) return;
@@ -121,139 +150,178 @@ function GeneratePage() {
   }, [history.data]);
 
   const gen = useMutation({
-    mutationFn: async () => (await genFn({ data: { word: word.trim() } })) as CardRow,
-    onSuccess: (card) => {
-      setCurrentCard(card);
-      setWord("");
-      qc.invalidateQueries({ queryKey: ["cards"] });
-      qc.invalidateQueries({ queryKey: ["stats"] });
-      qc.invalidateQueries({ queryKey: ["daily_count"] });
-      toast.success(`Card for "${card.word}" ready`);
-      inputRef.current?.focus();
+    mutationFn: async (cleanWord: string) => {
+      // Check for an exact case-insensitive duplicate before paying for an AI
+      // generation; an existing card is surfaced instead of creating a clone.
+      const existing = await findExistingCardByWord(cleanWord);
+      if (existing) return { card: existing, existing: true };
+      const card = (await genFn({ data: { word: cleanWord } })) as CardRow;
+      return { card, existing: false };
     },
-    onError: (err) => toast.error((err as Error).message),
+    onSuccess: ({ card, existing }, submittedWord) => {
+      setCurrentCard(card);
+      setWord((prev) => (prev.trim() === submittedWord.trim() ? "" : prev));
+      if (existing) {
+        toast.info(`"${card.word}" is already in your library`);
+      } else {
+        prependLibraryCard(qc, card);
+        invalidateCardAggregates(qc);
+        toast.success(`Card for "${card.word}" ready`);
+      }
+      if (canAutofocusComposer()) inputRef.current?.focus({ preventScroll: true });
+    },
+    onError: (err) =>
+      toast.error(err instanceof Error ? err.message : "Could not generate the card."),
   });
 
   async function deleteCard(id: string) {
-    const card = (history.data ?? []).find((c) => c.id === id) ?? currentCard;
-    const ok = await confirmDialog({
-      title: "Delete this card?",
-      description: card
-        ? `"${card.word}" and its full lesson will be permanently removed.`
-        : "This card and its lesson will be permanently removed.",
-      confirmLabel: "Delete card",
-    });
-    if (!ok) return;
-    const { error } = await supabase.from("cards").delete().eq("id", id);
-    if (error) return toast.error(error.message);
-    if (currentCard?.id === id) setCurrentCard(null);
-    qc.invalidateQueries({ queryKey: ["cards"] });
-    qc.invalidateQueries({ queryKey: ["stats"] });
-    toast.success("Card deleted");
+    try {
+      await deleteCardById(id);
+      removeLibraryCardFromCache(qc, id);
+      invalidateCardAggregates(qc);
+      setCurrentCard((prev) => (prev?.id === id ? null : prev));
+      toast.success("Card deleted");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not delete the card.");
+    }
   }
 
   async function clearAllCards() {
-    const total = counts.data?.total ?? history.data?.length ?? 0;
+    if (clearing) return;
+    const total = history.data?.length ?? 0;
     const ok = await confirmDialog({
       title: "Delete all your cards?",
       description: `${total} cards and their lessons will be permanently deleted. This cannot be undone.`,
       confirmLabel: "Delete everything",
     });
     if (!ok) return;
-    const user = (await supabase.auth.getUser()).data.user;
-    if (!user) return;
-    const { error } = await supabase.from("cards").delete().eq("user_id", user.id);
-    if (error) return toast.error(error.message);
-    setCurrentCard(null);
-    qc.invalidateQueries({ queryKey: ["cards"] });
-    qc.invalidateQueries({ queryKey: ["stats"] });
-    toast.success("All cards deleted");
+    setClearing(true);
+    try {
+      await deleteAllCards();
+      clearLibraryCaches(qc);
+      invalidateCardAggregates(qc);
+      setCurrentCard(null);
+      setClosedGroups(new Set());
+      setQ("");
+      setDebouncedQ("");
+      navigate({ to: "/library", search: {}, replace: true });
+      toast.success("All cards deleted");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not clear the library.");
+    } finally {
+      setClearing(false);
+    }
   }
 
-  function toggleReview() {
+  function updateSearch(patch: Partial<LibrarySearch>) {
     navigate({
       to: "/library",
-      search: { review: reviewOnly ? undefined : "1" },
+      search: (prev) => ({ ...prev, ...patch }),
+      replace: true,
     });
   }
 
-  const listData = history.data ?? [];
-  const totalCount = counts.data?.total ?? listData.length;
-  const queuedCount = counts.data?.queued ?? listData.filter((c) => !c.exported).length;
-  const reviewCount = counts.data?.review ?? listData.filter((c) => c.needs_review).length;
-  const exportedCount = counts.data?.exported ?? listData.filter((c) => c.exported).length;
-
-  const filtered = useMemo(() => {
-    const list = history.data ?? [];
-    const needle = debouncedQ.trim().toLowerCase();
-    const result = list.filter((c) => {
-      if (filter === "queued" && c.exported) return false;
-      if (filter === "exported" && !c.exported) return false;
-      if (reviewOnly && !c.needs_review) return false;
-      if (!needle) return true;
-      return (
-        c.word.toLowerCase().includes(needle) ||
-        (c.definition ?? "").toLowerCase().includes(needle) ||
-        (c.french ?? "").toLowerCase().includes(needle)
-      );
+  function clearFilters() {
+    setQ("");
+    setDebouncedQ("");
+    navigate({
+      to: "/library",
+      search: (prev) => {
+        const next: LibrarySearch = {};
+        if (prev.view) next.view = prev.view;
+        if (prev.sort) next.sort = prev.sort;
+        return next;
+      },
+      replace: true,
     });
-    if (sort === "alpha") {
-      return [...result].sort((a, b) => a.word.localeCompare(b.word));
-    }
-    return result;
-  }, [history.data, debouncedQ, filter, sort, reviewOnly]);
+  }
+
+  const listData = useMemo(() => history.data ?? [], [history.data]);
+  const summary = useMemo(() => summarizeLibrary(listData), [listData]);
+  const totalCount = summary.total;
+  // The composer preview keeps the full generated row (heavy lesson fields),
+  // while the cached list row refreshes its lifecycle/export fields. Merge the
+  // two so "Start learning" or a fresh review is reflected immediately.
+  const liveCurrentCard = useMemo(() => {
+    if (!currentCard) return null;
+    const cached = listData.find((c) => c.id === currentCard.id);
+    return cached ? { ...currentCard, ...cached } : currentCard;
+  }, [currentCard, listData]);
+
+  const viewTabs: { key: LibraryView; label: string; count: number }[] = [
+    { key: "all", label: "All Words", count: summary.total },
+    { key: "new", label: "New Words", count: summary.new },
+    { key: "learning", label: "Learning", count: summary.learning + summary.review },
+    { key: "mastered", label: "Mastered", count: summary.mastered },
+  ];
+
+  const filtered = useMemo(
+    () =>
+      sortLibraryCards(
+        filterLibraryCards(listData, {
+          query: debouncedQ,
+          view,
+          filter,
+          dueOnly,
+          flaggedOnly,
+        }),
+        sort,
+      ),
+    [listData, debouncedQ, view, filter, dueOnly, flaggedOnly, sort],
+  );
 
   async function exportFiltered() {
-    if (filtered.length === 0) return toast.info("No cards to export");
+    if (exporting) return;
+    if (filtered.length === 0) {
+      toast.info("No cards to export");
+      return;
+    }
+    setExporting(true);
     try {
       // The list holds light rows; fetch the full 13-field rows for export only.
       const fullById = await fetchCardsByIds(filtered.map((c) => c.id));
-      const rows = filtered
-        .map((c) => fullById.get(c.id))
-        .filter((c): c is CardRow => !!c);
-      if (rows.length === 0) return toast.info("No cards to export");
-      downloadTsv(
-        rows.map((c) => ({
-          word: c.word,
-          ipa: c.ipa ?? "",
-          pos: c.pos ?? "",
-          level: c.level ?? "",
-          definition: c.definition ?? "",
-          french: c.french ?? "",
-          grammar: c.grammar ?? "",
-          examples: c.examples ?? "",
-          cloze: c.cloze ?? "",
-          speaking_q1: c.speaking_q1 ?? "",
-          speaking_a1: c.speaking_a1 ?? "",
-          speaking_q2: c.speaking_q2 ?? "",
-          speaking_a2: c.speaking_a2 ?? "",
-        })),
-      );
-      toast.success(`${rows.length} card(s) exported`);
+      const rows = filtered.map((c) => fullById.get(c.id)).filter((c): c is CardRow => !!c);
+      if (rows.length === 0) {
+        toast.info("No cards to export");
+        return;
+      }
+      const ids = rows.map((c) => c.id);
+      downloadTsv(rows.map(toExportableCard));
+      try {
+        await markCardsExported(ids);
+        markCardsExportedInCache(qc, ids);
+        const exportedIds = new Set(ids);
+        setCurrentCard((prev) =>
+          prev && exportedIds.has(prev.id) ? { ...prev, exported: true } : prev,
+        );
+        invalidateExportBadges(qc);
+        toast.success(`${rows.length} card(s) exported`);
+      } catch (err) {
+        qc.invalidateQueries({ queryKey: ["cards", "list"] });
+        invalidateExportBadges(qc);
+        toast.error(
+          `File downloaded, but the export queue could not be updated: ${
+            err instanceof Error ? err.message : "unknown error"
+          }`,
+        );
+      }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Export failed");
+    } finally {
+      setExporting(false);
     }
   }
 
-  // Group by level so the library reads as folders of dossiers instead of one long scroll.
-  // While actively searching, skip grouping — a flat list is faster to scan for a specific hit.
-  const isSearching = q.trim().length > 0;
+  // While actively searching or using flat quick filters, a flat list is faster
+  // to scan than level folders. Otherwise the library reads as collapsible CEFR folders.
+  const isSearching = q.trim().length > 0 || debouncedQ.trim().length > 0;
   const groups = useMemo(() => {
-    // Skip grouping when searching or in review mode — flat list is clearer
-    if (isSearching || reviewOnly) return null;
-    const byLevel = new Map<string, CardRow[]>();
-    for (const c of filtered) {
-      const key = c.level && LEVEL_ORDER.includes(c.level) ? c.level : "Other";
-      if (!byLevel.has(key)) byLevel.set(key, []);
-      byLevel.get(key)!.push(c);
-    }
-    return LEVEL_ORDER.map((key) => ({ key, cards: byLevel.get(key) ?? [] })).filter(
-      (g) => g.cards.length > 0
-    );
-  }, [filtered, isSearching, reviewOnly]);
+    if (isSearching || dueOnly || flaggedOnly) return null;
+    return groupCardsByLevel(filtered);
+  }, [filtered, isSearching, dueOnly, flaggedOnly]);
 
   function toggleGroup(key: string) {
-    setOpenGroups((prev) => {
+    setClosedGroups((prev) => {
       const next = new Set(prev);
       if (next.has(key)) next.delete(key);
       else next.add(key);
@@ -263,14 +331,14 @@ function GeneratePage() {
   }
 
   const allGroupKeys = groups?.map((g) => g.key) ?? [];
-  const allOpen = allGroupKeys.length > 0 && allGroupKeys.every((k) => openGroups.has(k));
+  const allOpen = allGroupKeys.length > 0 && allGroupKeys.every((k) => !closedGroups.has(k));
 
   function toggleAllGroups() {
-    setOpenGroups(allOpen ? new Set() : new Set(allGroupKeys));
+    setClosedGroups(allOpen ? new Set(allGroupKeys) : new Set());
     setLayoutTick((t) => t + 1);
   }
 
-
+  const hasActiveFilters = !!debouncedQ.trim() || filter !== "all" || dueOnly || flaggedOnly;
 
   return (
     <div className="max-w-5xl mx-auto space-y-8 animate-in fade-in slide-in-from-bottom-2 duration-300">
@@ -292,26 +360,36 @@ function GeneratePage() {
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            if (!word.trim() || gen.isPending) return;
-            gen.mutate();
+            const cleanWord = word.trim();
+            if (!cleanWord || gen.isPending) return;
+            gen.mutate(cleanWord);
           }}
           className="glass-panel p-4 md:p-5"
         >
           <div className="flex flex-col md:flex-row gap-3">
             <div className="relative flex-1">
+              <label htmlFor="library-composer-word" className="sr-only">
+                English word or expression
+              </label>
               <input
+                id="library-composer-word"
                 ref={inputRef}
                 value={word}
                 onChange={(e) => setWord(e.target.value)}
                 placeholder="An English word or expression…"
                 className="w-full glass-panel-soft pl-4 pr-10 py-3 rounded-lg focus:outline-none focus:ring-2 focus:ring-[color:var(--color-crimson-glow)] transition"
                 required
+                maxLength={200}
                 autoComplete="off"
               />
               {word && !gen.isPending && (
                 <button
                   type="button"
-                  onClick={() => setWord("")}
+                  onClick={() => {
+                    setWord("");
+                    inputRef.current?.focus();
+                  }}
+                  aria-label="Clear word"
                   className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 rounded-md text-muted-foreground hover:text-foreground hover:bg-white/5"
                 >
                   <X size={14} />
@@ -340,11 +418,12 @@ function GeneratePage() {
       {/* Current card / loading skeleton */}
       {gen.isPending && !currentCard && <CardSkeleton />}
 
-      {currentCard && (
+      {liveCurrentCard && (
         <section className="w-full [container-type:inline-size]">
           <div className="flex items-baseline justify-between mb-3">
             <p className="label-mono text-[color:var(--color-gold)]">Your card</p>
             <button
+              type="button"
               onClick={() => setCurrentCard(null)}
               className="text-xs text-muted-foreground hover:text-foreground transition flex items-center gap-1"
             >
@@ -353,9 +432,10 @@ function GeneratePage() {
           </div>
           <div className="w-full min-w-0">
             <VocabCard
-              card={currentCard}
+              key={liveCurrentCard.id}
+              card={liveCurrentCard}
               layout="sidebar"
-              onDelete={() => deleteCard(currentCard.id)}
+              onDelete={(card) => deleteCard(card.id)}
             />
           </div>
         </section>
@@ -364,13 +444,17 @@ function GeneratePage() {
       {/* Library */}
       <section>
         {history.isError && (
-          <div className="glass-panel p-4 mb-4 border-l-4 border-l-amber-500 bg-black/40 space-y-2">
+          <div
+            className="glass-panel p-4 mb-4 border-l-4 border-l-amber-500 bg-black/40 space-y-2"
+            role="alert"
+          >
             <p className="text-sm text-amber-200">
               Could not load your library:{" "}
               {history.error instanceof Error ? history.error.message : "unknown error"}
             </p>
             <button
-              onClick={() => history.refetch()}
+              type="button"
+              onClick={() => void history.refetch()}
               className="text-xs underline text-amber-200 hover:text-white"
             >
               Try again
@@ -382,140 +466,225 @@ function GeneratePage() {
             <p className="label-mono text-[color:var(--color-gold)]">Library</p>
             <h2 className="text-xl font-bold mt-1">
               {filtered.length} / {totalCount} cards
-              {queuedCount > 0 && (
+              {summary.due > 0 && (
                 <span className="ml-2 text-sm font-normal text-[color:var(--color-gold)]">
-                  · {queuedCount} queued
+                  · {summary.due} due
                 </span>
               )}
             </h2>
           </div>
           <div className="flex items-center gap-2">
             <button
-              onClick={exportFiltered}
-              className="btn-crimson rounded-lg px-4 py-2 text-sm flex items-center gap-2"
+              type="button"
+              onClick={() => void exportFiltered()}
+              disabled={exporting}
+              className="btn-crimson rounded-lg px-4 py-2 text-sm flex items-center gap-2 disabled:opacity-60"
             >
-              <Download size={14} /> Export selection
+              {exporting ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}
+              {exporting ? "Exporting…" : "Export selection"}
             </button>
             {totalCount > 0 && (
               <button
-                onClick={clearAllCards}
-                className="flex items-center gap-1.5 text-xs text-muted-foreground hover:text-red-400 transition px-3 py-2 rounded-md hover:bg-red-500/5"
+                type="button"
+                onClick={() => void clearAllCards()}
+                disabled={clearing}
+                className="flex items-center gap-1.5 text-xs text-muted-foreground hover:text-red-400 transition px-3 py-2 rounded-md hover:bg-red-500/5 disabled:opacity-50"
               >
-                <Trash2 size={12} /> Clear all
+                {clearing ? <Loader2 size={12} className="animate-spin" /> : <Trash2 size={12} />}
+                {clearing ? "Clearing…" : "Clear all"}
               </button>
             )}
           </div>
         </div>
 
         {totalCount > 0 && (
-          <div className="sticky top-0 z-10 -mx-1 px-1 py-2 mb-4 bg-[color:var(--background)]/80 backdrop-blur-md space-y-3">
-            <div className="flex items-center gap-2 flex-wrap">
-              <div className="relative flex-1 min-w-[200px]">
-                <Search
-                  size={14}
-                  className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground"
-                />
-                <input
-                  id="library-search"
-                  value={q}
-                  onChange={(e) => setQ(e.target.value)}
-                  placeholder="Search word, definition, French…"
-                  className="w-full glass-panel-soft pl-9 pr-8 py-2 rounded-lg text-sm focus:outline-none focus:ring-1 focus:ring-[color:var(--color-crimson-glow)]"
-                />
-                {q && (
+          <>
+            <div className="flex items-center gap-2 flex-wrap mb-4">
+              <div
+                role="group"
+                aria-label="Library view"
+                className="flex gap-1 glass-panel-soft p-1 rounded-lg overflow-x-auto max-w-full"
+              >
+                {viewTabs.map((tab) => (
                   <button
                     type="button"
-                    onClick={() => setQ("")}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded-md text-muted-foreground hover:text-foreground hover:bg-white/5"
-                  >
-                    <X size={12} />
-                  </button>
-                )}
-              </div>
-
-              <div className="flex gap-1 glass-panel-soft p-1 rounded-lg">
-                {(
-                  [
-                    ["all", "All", totalCount],
-                    ["queued", "Queued", queuedCount],
-                    ["exported", "Exported", exportedCount],
-                  ] as const
-                ).map(([key, label, count]) => (
-                  <button
-                    key={key}
-                    onClick={() => setFilter(key)}
-                    className={`px-3 py-1.5 rounded-md text-xs label-mono transition flex items-center gap-1.5 ${
-                      filter === key
-                        ? "bg-[color:var(--color-crimson)]/40 text-foreground"
+                    key={tab.key}
+                    onClick={() => updateSearch({ view: tab.key === "all" ? undefined : tab.key })}
+                    aria-pressed={view === tab.key}
+                    className={`px-3 py-1.5 rounded-md text-xs transition flex items-center gap-1.5 whitespace-nowrap ${
+                      view === tab.key
+                        ? "bg-[color:var(--color-crimson)]/40 text-foreground font-medium"
                         : "text-muted-foreground hover:text-foreground"
                     }`}
                   >
-                    {label}
-                    <span className="text-[10px] opacity-60">{count}</span>
+                    {tab.label}
+                    <span className="text-[10px] opacity-60 font-mono">{tab.count}</span>
                   </button>
                 ))}
               </div>
 
-              <button
-                onClick={toggleReview}
-                className={`flex items-center gap-1.5 text-xs px-3 py-2 rounded-lg border transition ${
-                  reviewOnly
-                    ? "border-amber-500/60 bg-amber-500/15 text-amber-300"
-                    : "border-[color:var(--color-border)] text-muted-foreground hover:text-foreground hover:border-amber-500/30 hover:text-amber-300"
-                }`}
-              >
-                <AlertTriangle size={13} /> Needs review
-                {reviewCount > 0 && (
-                  <span className={`ml-0.5 text-[10px] px-1.5 py-0.5 rounded-full font-mono ${
-                    reviewOnly ? "bg-amber-500/30 text-amber-200" : "bg-amber-500/15 text-amber-400"
-                  }`}>
-                    {reviewCount}
-                  </span>
-                )}
-              </button>
-
-              <div className="flex gap-1 glass-panel-soft p-1 rounded-lg">
+              <div className="flex items-center gap-1.5 sm:ml-auto">
                 <button
-                  onClick={() => setSort("recent")}
-                  title="Sort by most recent"
-                  className={`p-1.5 rounded-md transition ${
-                    sort === "recent"
-                      ? "bg-[color:var(--color-crimson)]/40 text-foreground"
-                      : "text-muted-foreground hover:text-foreground"
+                  type="button"
+                  onClick={() => updateSearch({ due: dueOnly ? undefined : "1" })}
+                  aria-pressed={dueOnly}
+                  title="Show cards whose next review is due now"
+                  className={`flex items-center gap-1.5 text-xs px-3 py-2 rounded-lg border transition ${
+                    dueOnly
+                      ? "border-amber-500/60 bg-amber-500/15 text-amber-300"
+                      : "border-[color:var(--color-border)] text-muted-foreground hover:text-foreground hover:border-amber-500/30 hover:text-amber-300"
                   }`}
                 >
-                  <Clock size={14} />
+                  <Clock size={13} /> Due now
+                  {summary.due > 0 && (
+                    <span className="text-[10px] px-1.5 py-0.5 rounded-full font-mono bg-amber-500/15 text-amber-300">
+                      {summary.due}
+                    </span>
+                  )}
                 </button>
                 <button
-                  onClick={() => setSort("alpha")}
-                  title="Sort alphabetically"
-                  className={`p-1.5 rounded-md transition ${
-                    sort === "alpha"
-                      ? "bg-[color:var(--color-crimson)]/40 text-foreground"
-                      : "text-muted-foreground hover:text-foreground"
+                  type="button"
+                  onClick={() => updateSearch({ review: flaggedOnly ? undefined : "1" })}
+                  aria-pressed={flaggedOnly}
+                  title="Show cards you manually flagged for review"
+                  className={`flex items-center gap-1.5 text-xs px-3 py-2 rounded-lg border transition ${
+                    flaggedOnly
+                      ? "border-amber-500/60 bg-amber-500/15 text-amber-300"
+                      : "border-[color:var(--color-border)] text-muted-foreground hover:text-foreground hover:border-amber-500/30 hover:text-amber-300"
                   }`}
                 >
-                  <ArrowDownAZ size={14} />
+                  <Flag size={13} /> Flagged
+                  {summary.flagged > 0 && (
+                    <span className="text-[10px] px-1.5 py-0.5 rounded-full font-mono bg-amber-500/15 text-amber-300">
+                      {summary.flagged}
+                    </span>
+                  )}
                 </button>
               </div>
-
-              {groups && groups.length > 1 && (
-                <button
-                  onClick={toggleAllGroups}
-                  className="flex items-center gap-1.5 label-mono text-[10px] tracking-wider text-muted-foreground hover:text-foreground glass-panel-soft px-3 py-2 rounded-lg transition"
-                >
-                  {allOpen ? <ChevronsDownUp size={13} /> : <ChevronsUpDown size={13} />}
-                  {allOpen ? "Collapse all" : "Expand all"}
-                </button>
-              )}
             </div>
 
-            {(q || filter !== "all" || reviewOnly) && (
-              <p className="text-[11px] text-muted-foreground pl-1">
-                {filtered.length} result{filtered.length !== 1 ? "s" : ""}
-              </p>
-            )}
-          </div>
+            <div className="sticky top-0 z-10 -mx-1 px-1 py-2 mb-4 bg-[color:var(--background)]/80 backdrop-blur-md space-y-3">
+              <div className="flex items-center gap-2 flex-wrap">
+                <div className="relative flex-1 min-w-[200px]">
+                  <label htmlFor="library-search" className="sr-only">
+                    Search library
+                  </label>
+                  <Search
+                    size={14}
+                    className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground"
+                  />
+                  <input
+                    id="library-search"
+                    value={q}
+                    onChange={(e) => setQ(e.target.value)}
+                    placeholder="Search word, IPA, definition, French…"
+                    maxLength={200}
+                    className="w-full glass-panel-soft pl-9 pr-8 py-2 rounded-lg text-sm focus:outline-none focus:ring-1 focus:ring-[color:var(--color-crimson-glow)]"
+                  />
+                  {q && (
+                    <button
+                      type="button"
+                      onClick={() => setQ("")}
+                      aria-label="Clear search"
+                      className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded-md text-muted-foreground hover:text-foreground hover:bg-white/5"
+                    >
+                      <X size={12} />
+                    </button>
+                  )}
+                </div>
+
+                <div
+                  role="group"
+                  aria-label="Filter by export status"
+                  className="flex gap-1 glass-panel-soft p-1 rounded-lg"
+                >
+                  {(
+                    [
+                      ["all", "All", summary.total],
+                      ["queued", "Queued", summary.queued],
+                      ["exported", "Exported", summary.exported],
+                    ] as const
+                  ).map(([key, label, count]) => (
+                    <button
+                      type="button"
+                      key={key}
+                      onClick={() => updateSearch({ filter: key === "all" ? undefined : key })}
+                      aria-pressed={filter === key}
+                      className={`px-3 py-1.5 rounded-md text-xs label-mono transition flex items-center gap-1.5 ${
+                        filter === key
+                          ? "bg-[color:var(--color-crimson)]/40 text-foreground"
+                          : "text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      {label}
+                      <span className="text-[10px] opacity-60">{count}</span>
+                    </button>
+                  ))}
+                </div>
+
+                <div
+                  role="group"
+                  aria-label="Sort cards"
+                  className="flex gap-1 glass-panel-soft p-1 rounded-lg"
+                >
+                  <button
+                    type="button"
+                    onClick={() => updateSearch({ sort: undefined })}
+                    title="Sort by most recent"
+                    aria-label="Sort by most recent"
+                    aria-pressed={sort === "recent"}
+                    className={`p-1.5 rounded-md transition ${
+                      sort === "recent"
+                        ? "bg-[color:var(--color-crimson)]/40 text-foreground"
+                        : "text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    <Clock size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => updateSearch({ sort: "alpha" })}
+                    title="Sort alphabetically"
+                    aria-label="Sort alphabetically"
+                    aria-pressed={sort === "alpha"}
+                    className={`p-1.5 rounded-md transition ${
+                      sort === "alpha"
+                        ? "bg-[color:var(--color-crimson)]/40 text-foreground"
+                        : "text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    <ArrowDownAZ size={14} />
+                  </button>
+                </div>
+
+                {groups && groups.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={toggleAllGroups}
+                    className="flex items-center gap-1.5 label-mono text-[10px] tracking-wider text-muted-foreground hover:text-foreground glass-panel-soft px-3 py-2 rounded-lg transition"
+                  >
+                    {allOpen ? <ChevronsDownUp size={13} /> : <ChevronsUpDown size={13} />}
+                    {allOpen ? "Collapse all" : "Expand all"}
+                  </button>
+                )}
+              </div>
+
+              {hasActiveFilters && (
+                <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground pl-1">
+                  <span>
+                    {filtered.length} result{filtered.length !== 1 ? "s" : ""}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={clearFilters}
+                    className="hover:text-foreground underline underline-offset-2"
+                  >
+                    Clear filters
+                  </button>
+                </div>
+              )}
+            </div>
+          </>
         )}
 
         {history.isLoading ? (
@@ -524,15 +693,28 @@ function GeneratePage() {
             <CardSkeleton compact />
             <CardSkeleton compact />
           </div>
+        ) : history.isError && listData.length === 0 ? (
+          <div className="glass-panel-soft p-10 text-center">
+            <p className="text-sm text-muted-foreground">
+              Your library could not be loaded. Use “Try again” above.
+            </p>
+          </div>
         ) : filtered.length === 0 ? (
           <div className="glass-panel-soft p-10 text-center space-y-2">
-            {reviewOnly ? (
+            {dueOnly ? (
               <>
                 <p className="text-2xl">✅</p>
-                <p className="text-sm font-medium text-white">All caught up!</p>
+                <p className="text-sm font-medium text-white">Nothing due right now</p>
                 <p className="text-xs text-muted-foreground">
-                  No cards flagged for review. Use the{" "}
-                  <span className="text-amber-400">🏳 flag</span> on any card to add it here.
+                  Cards you start learning will appear here when their next review is due.
+                </p>
+              </>
+            ) : flaggedOnly ? (
+              <>
+                <p className="text-2xl">✅</p>
+                <p className="text-sm font-medium text-white">No flagged cards</p>
+                <p className="text-xs text-muted-foreground">
+                  Use the <Flag size={11} className="inline" /> flag on any card to add it here.
                 </p>
               </>
             ) : (
@@ -548,11 +730,13 @@ function GeneratePage() {
         ) : (
           <div className="space-y-2.5">
             {groups.map(({ key, cards }) => {
-              const isOpen = openGroups.has(key);
+              const isOpen = !closedGroups.has(key);
               return (
                 <div key={key} className="glass-panel-soft rounded-xl overflow-hidden">
                   <button
+                    type="button"
                     onClick={() => toggleGroup(key)}
+                    aria-expanded={isOpen}
                     className="w-full flex items-center gap-3 px-4 py-3 hover:bg-white/[0.03] transition"
                   >
                     <ChevronRight
@@ -606,7 +790,7 @@ function CardSkeleton({ compact = false }: { compact?: boolean }) {
       <div className="absolute -top-10 -right-10 w-32 h-32 bg-[color:var(--color-crimson)]/10 rounded-full blur-2xl pointer-events-none" />
       <div className="flex items-center gap-3 relative">
         <div className="h-7 w-40 bg-white/5 rounded" />
-        <div className="h-5 w-10 bg-white/5 rounded" />
+        <div className="h-7 w-10 bg-white/5 rounded" />
       </div>
       <div className="h-3 w-24 bg-white/5 rounded relative" />
       <div className="space-y-2 relative">

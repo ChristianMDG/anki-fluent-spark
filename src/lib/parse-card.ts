@@ -26,7 +26,6 @@ export interface ParsedCard {
   speaking_a1: string;
   speaking_q2: string;
   speaking_a2: string;
-  tags: string[];
 }
 
 const HEADERS: { key: keyof ParsedCard | "SPEAKING"; label: string }[] = [
@@ -40,7 +39,6 @@ const HEADERS: { key: keyof ParsedCard | "SPEAKING"; label: string }[] = [
   { key: "examples", label: "EXAMPLES" },
   { key: "cloze", label: "CLOZE" },
   { key: "SPEAKING", label: "SPEAKING" },
-  { key: "tags", label: "TAGS" },
 ];
 
 function stripParens(line: string): string {
@@ -52,8 +50,54 @@ function matchesHeader(line: string, label: string): boolean {
   return t === label || t.startsWith(label + " ");
 }
 
+/** Escape plain text before storing it in an HTML-backed card field. */
 function escapeHtml(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+function decodeBasicEntities(s: string): string {
+  return s
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#0?39;/gi, "'")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&amp;/gi, "&");
+}
+
+/**
+ * Render a plain-text French translation (one sense per line) as the `<br>`
+ * separated HTML stored in `cards.french`.
+ */
+export function frenchTextToHtml(text: string): string {
+  return text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map(escapeHtml)
+    .join("<br>");
+}
+
+/** Convert stored `french` HTML back to editable plain text (one sense per line). */
+export function frenchHtmlToText(html: string): string {
+  if (!html) return "";
+  const withBreaks = html.replace(/<br\s*\/?>/gi, "\n").replace(/<\/?[a-z][^>]*>/gi, "");
+  return decodeBasicEntities(withBreaks).trim();
+}
+
+/**
+ * Sanitize a simple HTML field to the tiny subset the card renderer needs:
+ * text plus `<br>` line breaks. Any other tag is dropped (its text is kept),
+ * and attributes are never preserved. This keeps legacy/raw values safe when
+ * rendered with `dangerouslySetInnerHTML`.
+ */
+export function safeBasicHtml(html: string): string {
+  if (!html) return "";
+  return html
+    .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "")
+    .replace(/<\/?([a-z][a-z0-9]*)\b[^>]*>/gi, (_match, tag: string) =>
+      tag.toLowerCase() === "br" ? "<br>" : "",
+    );
 }
 
 /**
@@ -100,11 +144,7 @@ export function formatGrammar(rawLines: string[]): string {
  * wrapped in <span class="answer-highlight">→ …</span>.
  */
 export function formatOrderedList(rawLines: string[], highlightArrow = false): string {
-  const items = rawLines
-    .map((l) =>
-      l.trim().replace(/^\s*(\d+[.)]|[-*•])\s*/, ""),
-    )
-    .filter(Boolean);
+  const items = rawLines.map((l) => l.trim().replace(/^\s*(\d+[.)]|[-*•])\s*/, "")).filter(Boolean);
   const lis = items.map((raw) => {
     if (highlightArrow) {
       const idx = raw.indexOf("→");
@@ -124,8 +164,7 @@ function formatFrench(raw: string): string {
     .split(/\r?\n|;|\s*\/\s*/)
     .map((s) => s.trim())
     .filter(Boolean);
-  if (parts.length <= 1) return parts[0] ?? "";
-  return parts.map((p) => escapeHtml(p)).join("<br>");
+  return parts.map(escapeHtml).join("<br>");
 }
 
 export function parseCard(raw: string): ParsedCard {
@@ -169,16 +208,7 @@ export function parseCard(raw: string): ParsedCard {
     speaking_a1: a1,
     speaking_q2: q2,
     speaking_a2: a2,
-    tags: parseTags(getText("tags")),
   };
-}
-
-function parseTags(text: string): string[] {
-  return text
-    .split(/[,\n;]/)
-    .map((t) => t.replace(/^[-*•\d.)\s]+/, "").trim())
-    .filter((t) => t.length > 0 && t.length <= 30)
-    .slice(0, 5);
 }
 
 function parseSpeaking(text: string): { q1: string; a1: string; q2: string; a2: string } {

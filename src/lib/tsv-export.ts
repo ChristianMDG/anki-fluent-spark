@@ -16,6 +16,42 @@ export interface ExportableCard {
   speaking_a2: string;
 }
 
+/** Nullable card-row shape accepted by the exporter (list rows or full rows). */
+export interface ExportableCardSource {
+  word: string;
+  ipa?: string | null;
+  pos?: string | null;
+  level?: string | null;
+  definition?: string | null;
+  french?: string | null;
+  grammar?: string | null;
+  examples?: string | null;
+  cloze?: string | null;
+  speaking_q1?: string | null;
+  speaking_a1?: string | null;
+  speaking_q2?: string | null;
+  speaking_a2?: string | null;
+}
+
+/** Single mapping used by every export entry point so columns never drift. */
+export function toExportableCard(card: ExportableCardSource): ExportableCard {
+  return {
+    word: card.word,
+    ipa: card.ipa ?? "",
+    pos: card.pos ?? "",
+    level: card.level ?? "",
+    definition: card.definition ?? "",
+    french: card.french ?? "",
+    grammar: card.grammar ?? "",
+    examples: card.examples ?? "",
+    cloze: card.cloze ?? "",
+    speaking_q1: card.speaking_q1 ?? "",
+    speaking_a1: card.speaking_a1 ?? "",
+    speaking_q2: card.speaking_q2 ?? "",
+    speaking_a2: card.speaking_a2 ?? "",
+  };
+}
+
 const HEADER = [
   "#separator:tab",
   "#html:true",
@@ -26,11 +62,7 @@ function esc(s: string): string {
   // Anki TSV: tabs delimit rows; a physical newline ends the row.
   // Fields already contain valid HTML (<ul>, <ol>, <p>, <span>, <br>) that
   // must stay on ONE physical line. Collapse any stray whitespace/newlines.
-  return (s || "")
-    .replace(/\r?\n/g, " ")
-    .replace(/\t/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
+  return (s || "").replace(/\r?\n/g, " ").replace(/\t/g, " ").replace(/\s+/g, " ").trim();
 }
 
 export function buildTsv(cards: ExportableCard[]): string {
@@ -57,13 +89,15 @@ export function buildTsv(cards: ExportableCard[]): string {
 }
 
 export function slugify(s: string): string {
-  return (s || "card")
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 60) || "card";
+  return (
+    (s || "card")
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 60) || "card"
+  );
 }
 
 export function filenameFor(cards: ExportableCard[]): string {

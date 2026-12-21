@@ -1,12 +1,10 @@
-import { useEffect, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import {
   Book,
-  Plus,
   Check,
   Trash2,
   Volume2,
   AlertTriangle,
-  X,
   Fingerprint,
   Bookmark,
   BookmarkCheck,
@@ -14,13 +12,35 @@ import {
   Eye,
   Flag,
   Loader2,
+  Pencil,
+  Play,
+  Clock,
 } from "lucide-react";
-import { supabase } from "@/integrations/supabase/client";
-import { grammarToHtml, examplesToHtml, clozeToHtml } from "@/lib/parse-card";
 import { toast } from "sonner";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { fetchCardDetail } from "@/lib/queries";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { grammarToHtml, examplesToHtml, clozeToHtml, safeBasicHtml } from "@/lib/parse-card";
+import {
+  fetchCardDetail,
+  setCardExported,
+  setCardNeedsReview,
+  startCardLearning,
+} from "@/lib/queries";
+import {
+  invalidateCardAggregates,
+  invalidateExportBadges,
+  invalidateReviewBadges,
+  patchLibraryCardCache,
+} from "@/lib/card-cache";
+import {
+  getCardLifecycleStatus,
+  getNextReviewLabel,
+  isCardDue,
+  startLearningPatch,
+  type CardLifecycleStatus,
+} from "@/lib/library";
+import { speakEnglish } from "@/lib/speech";
 import { FullLessonModal } from "./FullLessonModal";
+import { EditCardDialog } from "./EditCardDialog";
 import { confirmDialog } from "@/components/ConfirmDialog";
 
 export type CardSourceType = "manual" | "shadowing" | "reading" | "pronunciation" | "grammar";
@@ -42,7 +62,6 @@ export interface CardRow {
   speaking_q2?: string | null;
   speaking_a2?: string | null;
   exported: boolean;
-  tags: string[] | null;
   needs_review: boolean;
   ease_factor?: number;
   interval_days?: number;
@@ -63,40 +82,27 @@ export interface CardRow {
   source_context?: string | null;
 }
 
-const SUGGESTED_TAGS = ["Interview", "Daily Life", "Tech", "Travel", "Academic"];
-
-function speak(text: string) {
-  if (typeof window === "undefined" || !window.speechSynthesis) return;
-  const u = new SpeechSynthesisUtterance(text);
-  u.lang = "en-US";
-  u.rate = 0.9;
-  window.speechSynthesis.cancel();
-  window.speechSynthesis.speak(u);
-}
-
-export function VocabCard({
-  card,
-  compact = false,
-  layout = "grid",
-  showFullDetails = false,
-  onDelete,
-}: {
+interface VocabCardProps {
   card: CardRow;
   compact?: boolean;
   layout?: "grid" | "sidebar";
   showFullDetails?: boolean;
-  onDelete?: () => void;
-}) {
+  /** Called once the user has confirmed deletion; errors are reported by the caller. */
+  onDelete?: (card: CardRow) => void | Promise<void>;
+}
+
+function VocabCardComponent({ card, compact = false, layout = "grid", onDelete }: VocabCardProps) {
   const [openLesson, setOpenLesson] = useState(false);
+  const [editOpen, setEditOpen] = useState(false);
   const [exported, setExported] = useState(card.exported);
   // Anki-style front/back: compact cards (grid/library view) start on the
   // Front (word only, for recall practice) and flip to reveal the Back.
   // Non-compact cards (a focused single-card view) start already flipped,
   // matching the previous "always expanded" behavior in that context.
   const [flipped, setFlipped] = useState(!compact);
-  const [tags, setTags] = useState<string[]>(card.tags ?? []);
   const [needsReview, setNeedsReview] = useState(card.needs_review);
-  const [newTag, setNewTag] = useState("");
+  const [overrides, setOverrides] = useState<Partial<CardRow>>({});
+  const [deleting, setDeleting] = useState(false);
   const qc = useQueryClient();
 
   // Light Library rows omit the heavy fields; fetch them on first flip and let
@@ -112,77 +118,130 @@ export function VocabCard({
     enabled: flipped && !hasHeavyFields,
     staleTime: 5 * 60_000,
   });
-  const detailCard: CardRow =
-    hasHeavyFields || !detailQuery.data ? card : { ...card, ...detailQuery.data };
+  const detailCard: CardRow = {
+    ...card,
+    ...(detailQuery.data ?? {}),
+    ...overrides,
+  };
+  const displayWord = detailCard.word;
+  const displayLevel = detailCard.level;
+  const displayIpa = detailCard.ipa;
+  const displayPos = detailCard.pos;
+  const lifecycleStatus = getCardLifecycleStatus(detailCard);
+  const nextReviewLabel = getNextReviewLabel(detailCard);
+  const dueNow = isCardDue(detailCard);
 
-  // Bulk actions (export all, review-mode flags) update the row in Supabase and
-  // invalidate the list query. Keep the local optimistic state in sync with the
-  // refreshed row, otherwise the card keeps showing a stale badge.
-  const tagsKey = (card.tags ?? []).join("\u0000");
+  // Reset view-only state when a virtualised slot is reused for another card.
+  useEffect(() => {
+    setOverrides({});
+    setEditOpen(false);
+    setOpenLesson(false);
+    setFlipped(!compact);
+  }, [card.id, compact]);
+
+  // Bulk actions (export all, review-mode flags, starting learning) update the
+  // row and patch/invalidate the caches. Keep the local optimistic state in
+  // sync with the refreshed row, otherwise the card keeps showing a stale flag.
   useEffect(() => {
     setExported(card.exported);
+  }, [card.exported]);
+  useEffect(() => {
     setNeedsReview(card.needs_review);
-    setTags(tagsKey ? tagsKey.split("\u0000") : []);
-  }, [card.exported, card.needs_review, tagsKey]);
+  }, [card.needs_review]);
 
-  async function toggleExport() {
-    const nextExportedValue = !exported;
-    setExported(nextExportedValue);
-    const { error } = await supabase
-      .from("cards")
-      .update({ exported: nextExportedValue })
-      .eq("id", card.id);
-    if (error) {
-      setExported(exported);
-      return toast.error(error.message);
-    }
-    qc.invalidateQueries({ queryKey: ["cards"] });
-    toast.success(nextExportedValue ? "Removed from queue" : "Added to export queue");
+  const exportMutation = useMutation({
+    mutationFn: (next: boolean) => setCardExported(card.id, next),
+    onMutate: (next) => {
+      setExported(next);
+      patchLibraryCardCache(qc, card.id, { exported: next });
+      return { previous: !next };
+    },
+    onError: (err, _next, context) => {
+      if (context) {
+        setExported(context.previous);
+        patchLibraryCardCache(qc, card.id, { exported: context.previous });
+      }
+      toast.error(err instanceof Error ? err.message : "Could not update the export queue.");
+    },
+    onSuccess: (_data, next) => {
+      invalidateExportBadges(qc);
+      toast.success(next ? "Removed from export queue" : "Added to export queue");
+    },
+  });
+
+  const reviewMutation = useMutation({
+    mutationFn: (next: boolean) => setCardNeedsReview(card.id, next),
+    onMutate: (next) => {
+      setNeedsReview(next);
+      patchLibraryCardCache(qc, card.id, { needs_review: next });
+      return { previous: !next };
+    },
+    onError: (err, _next, context) => {
+      if (context) {
+        setNeedsReview(context.previous);
+        patchLibraryCardCache(qc, card.id, { needs_review: context.previous });
+      }
+      toast.error(err instanceof Error ? err.message : "Could not update the review flag.");
+    },
+    onSuccess: (_data, next) => {
+      invalidateReviewBadges(qc);
+      toast.success(next ? "Flagged for review" : "Marked as reviewed");
+    },
+  });
+
+  const startMutation = useMutation({
+    mutationFn: () => startCardLearning(card.id),
+    onMutate: () => {
+      const previous = {
+        card_state: card.card_state,
+        learning_step: card.learning_step,
+        due_at: card.due_at,
+      };
+      patchLibraryCardCache(qc, card.id, startLearningPatch());
+      return { previous };
+    },
+    onError: (err, _vars, context) => {
+      if (context) {
+        patchLibraryCardCache(qc, card.id, context.previous);
+      }
+      toast.error(err instanceof Error ? err.message : "Could not start learning.");
+    },
+    onSuccess: () => {
+      invalidateCardAggregates(qc);
+      toast.success("Learning started — card added to your review queue");
+    },
+  });
+
+  function toggleExport() {
+    if (exportMutation.isPending) return;
+    exportMutation.mutate(!exported);
   }
 
-  async function persistTags(next: string[]) {
-    const prev = tags;
-    setTags(next);
-    const { error } = await supabase.from("cards").update({ tags: next }).eq("id", card.id);
-    if (error) {
-      setTags(prev);
-      return toast.error(error.message);
-    }
-    qc.invalidateQueries({ queryKey: ["cards"] });
+  function toggleNeedsReview() {
+    if (reviewMutation.isPending) return;
+    reviewMutation.mutate(!needsReview);
   }
 
-  function toggleTag(t: string) {
-    const clean = t.trim();
-    if (!clean) return;
-    if (tags.includes(clean)) persistTags(tags.filter((x) => x !== clean));
-    else persistTags([...tags, clean]);
-  }
-
-  async function toggleNeedsReview() {
-    const next = !needsReview;
-    setNeedsReview(next);
-    const { error } = await supabase
-      .from("cards")
-      .update({ needs_review: next })
-      .eq("id", card.id);
-    if (error) {
-      setNeedsReview(!next);
-      return toast.error(error.message);
-    }
-    qc.invalidateQueries({ queryKey: ["cards"] });
-    qc.invalidateQueries({ queryKey: ["stats"] });
-    toast.success(next ? "Flagged for review" : "Marked as reviewed");
+  function startLearning() {
+    if (startMutation.isPending) return;
+    startMutation.mutate();
   }
 
   async function handleConfirmDelete() {
-    if (!onDelete) return;
+    if (!onDelete || deleting) return;
     const ok = await confirmDialog({
       title: "Delete this card?",
-      description: `The word "${card.word}" will be permanently removed from your review list.`,
-      confirmLabel: "Delete",
+      description: `"${displayWord}" and its full lesson will be permanently removed from your library.`,
+      confirmLabel: "Delete card",
     });
-    if (ok) {
-      onDelete();
+    if (!ok) return;
+    setDeleting(true);
+    try {
+      await onDelete(card);
+    } catch {
+      // The caller reports the failure (toast) and leaves the card in place.
+    } finally {
+      setDeleting(false);
     }
   }
 
@@ -192,34 +251,51 @@ export function VocabCard({
       ? "w-full min-h-0 max-h-none h-[clamp(580px,145cqi,680px)]"
       : "w-full min-h-[520px] max-h-[600px] h-full";
 
-  const statusBadge = needsReview ? (
-    <span className="label-mono text-[9px] tracking-[0.15em] text-amber-300 border border-amber-500/30 rounded px-1.5 py-0.5 bg-amber-500/10 flex items-center gap-1 whitespace-nowrap">
-      <AlertTriangle size={10} className="shrink-0" /> TO REVIEW
-    </span>
-  ) : !exported ? (
-    <span className="label-mono text-[9px] tracking-[0.15em] text-emerald-300 border border-emerald-500/30 rounded px-1.5 py-0.5 bg-emerald-500/10 whitespace-nowrap">
-      QUEUED
-    </span>
-  ) : (
-    <span className="label-mono text-[9px] tracking-[0.15em] text-muted-foreground/50 border border-white/5 rounded px-1.5 py-0.5 whitespace-nowrap">
-      EXPORTED
+  const STATUS_BADGES: Record<CardLifecycleStatus, { label: string; className: string }> = {
+    new: {
+      label: "NEW",
+      className: "text-sky-300 border-sky-500/30 bg-sky-500/10",
+    },
+    learning: {
+      label: "LEARNING",
+      className: "text-amber-300 border-amber-500/30 bg-amber-500/10",
+    },
+    review: {
+      label: "REVIEW",
+      className: dueNow
+        ? "text-red-300 border-red-500/40 bg-red-500/10"
+        : "text-[color:var(--color-gold)] border-[color:var(--color-gold)]/35 bg-[color:var(--color-gold)]/10",
+    },
+    mastered: {
+      label: "MASTERED",
+      className: "text-emerald-300 border-emerald-500/30 bg-emerald-500/10",
+    },
+  };
+  const badgeMeta = STATUS_BADGES[lifecycleStatus];
+  const statusBadge = (
+    <span
+      className={`label-mono text-[9px] tracking-[0.15em] rounded px-1.5 py-0.5 border flex items-center gap-1 whitespace-nowrap ${badgeMeta.className}`}
+      title={`Learning status: ${badgeMeta.label.toLowerCase()} · ${nextReviewLabel}`}
+    >
+      {lifecycleStatus === "review" && dueNow && (
+        <AlertTriangle size={10} className="shrink-0" aria-hidden="true" />
+      )}
+      {badgeMeta.label}
     </span>
   );
-
-  const showDetails = !compact || showFullDetails || layout === "sidebar";
+  const nextReviewText =
+    nextReviewLabel === "Due now" ? "Due now" : `Next review ${nextReviewLabel}`;
+  const reviewsCount = detailCard.repetitions ?? 0;
 
   return (
     <>
       {/* Flip container: perspective on the wrapper, rotateY on the inner
           card, backface-visibility:hidden on each face. Only the active
-          face is interactive/visible; the other is rotated away and hidden.
+          face is interactive/visible; the other is rotated away, hidden from
+          assistive tech and made inert so it cannot receive keyboard focus.
           Falls back to an instant swap (no 3D animation) for
           prefers-reduced-motion via the motion-reduce: variants. */}
-      <div
-        className={`relative ${cardSize} [perspective:1600px] ${
-          needsReview ? "" : ""
-        }`}
-      >
+      <div className={`relative ${cardSize} [perspective:1600px]`}>
         <div
           className={`relative w-full h-full transition-transform duration-500 ease-out [transform-style:preserve-3d] motion-reduce:transition-none motion-reduce:duration-0 ${
             flipped ? "[transform:rotateY(180deg)]" : ""
@@ -228,6 +304,7 @@ export function VocabCard({
           {/* ---------------- FRONT ---------------- */}
           <article
             aria-hidden={flipped}
+            inert={flipped}
             className={`absolute inset-0 flex flex-col glass-panel p-5 group overflow-hidden [backface-visibility:hidden] ${
               flipped ? "pointer-events-none" : "pointer-events-auto"
             } ${
@@ -250,41 +327,38 @@ export function VocabCard({
               type="button"
               onClick={() => setFlipped(true)}
               className="flex-1 flex flex-col items-center justify-center gap-4 min-h-0 relative z-[1] text-center"
-              aria-label={`Reveal the answer for ${card.word}`}
+              aria-label={`Reveal the answer for ${displayWord}`}
             >
-              {card.level && (
+              {displayLevel && (
                 <div
                   className="w-9 h-9 flex items-center justify-center bg-gradient-to-br from-[color:var(--color-gold)]/25 to-[color:var(--color-gold)]/5 border border-[color:var(--color-gold)]/50 text-[color:var(--color-gold)] label-mono text-[10px] font-bold shadow-[0_0_10px_rgba(212,175,55,0.15)]"
                   style={{
                     clipPath: "polygon(25% 0%, 75% 0%, 100% 50%, 75% 100%, 25% 100%, 0% 50%)",
                   }}
-                  title={`Level ${card.level}`}
+                  title={`Level ${displayLevel}`}
                 >
-                  {card.level}
+                  {displayLevel}
                 </div>
               )}
 
               <div className="min-w-0 max-w-full">
                 <h2 className="text-2xl md:text-3xl font-bold text-white break-words">
-                  {card.word}
+                  {displayWord}
                 </h2>
                 <div className="flex items-center justify-center gap-2 text-xs text-muted-foreground mt-2">
-                  {card.ipa && <span className="font-mono">{card.ipa}</span>}
-                  {card.pos && <span>· {card.pos}</span>}
+                  {displayIpa && <span className="font-mono">{displayIpa}</span>}
+                  {displayPos && <span>· {displayPos}</span>}
                 </div>
               </div>
 
-              {tags.length > 0 && (
-                <div className="flex flex-wrap justify-center gap-1 max-w-full">
-                  {tags.slice(0, 3).map((t) => (
-                    <span
-                      key={t}
-                      className="text-[10px] px-2 py-0.5 rounded bg-[var(--color-crimson)]/10 text-neutral-300 border border-[var(--color-crimson)]/20 truncate max-w-[90px]"
-                    >
-                      {t}
-                    </span>
-                  ))}
-                </div>
+              {lifecycleStatus !== "new" && (
+                <span
+                  className={`label-mono text-[10px] tracking-[0.15em] flex items-center gap-1.5 ${
+                    dueNow ? "text-amber-300" : "text-muted-foreground/70"
+                  }`}
+                >
+                  <Clock size={11} /> {nextReviewText}
+                </span>
               )}
 
               <span className="label-mono text-[10px] tracking-[0.2em] text-muted-foreground/50 flex items-center gap-1.5 mt-2">
@@ -293,20 +367,42 @@ export function VocabCard({
             </button>
 
             <button
+              type="button"
               onClick={(e) => {
                 e.stopPropagation();
-                speak(card.word);
+                speakEnglish(displayWord);
               }}
               title="Pronounce"
+              aria-label={`Pronounce ${displayWord}`}
               className="absolute top-12 right-5 p-1.5 rounded-md text-muted-foreground hover:text-[color:var(--color-gold)] hover:bg-white/5 transition z-[2]"
             >
               <Volume2 size={14} />
             </button>
+
+            {lifecycleStatus === "new" && (
+              <div className="relative z-[2] pt-3 shrink-0">
+                <button
+                  type="button"
+                  onClick={startLearning}
+                  disabled={startMutation.isPending}
+                  aria-label={`Start learning ${displayWord}`}
+                  className="w-full rounded-lg border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-200 text-xs font-medium py-2 flex items-center justify-center gap-2 transition disabled:opacity-50"
+                >
+                  {startMutation.isPending ? (
+                    <Loader2 size={13} className="animate-spin" />
+                  ) : (
+                    <Play size={12} />
+                  )}
+                  {startMutation.isPending ? "Starting…" : "Start learning"}
+                </button>
+              </div>
+            )}
           </article>
 
           {/* ---------------- BACK ---------------- */}
           <article
             aria-hidden={!flipped}
+            inert={!flipped}
             className={`absolute inset-0 flex flex-col glass-panel p-5 group overflow-hidden [backface-visibility:hidden] [transform:rotateY(180deg)] ${
               flipped ? "pointer-events-auto" : "pointer-events-none"
             } ${
@@ -315,23 +411,73 @@ export function VocabCard({
           >
             <div className="flex items-center justify-between gap-3 shrink-0 relative z-[1] mb-3">
               <div className="min-w-0 flex items-center gap-2">
-                <h3 className="text-lg font-bold text-white truncate" title={card.word}>
-                  {card.word}
+                <h3 className="text-lg font-bold text-white truncate" title={displayWord}>
+                  {displayWord}
                 </h3>
-                {card.level && (
+                {displayLevel && (
                   <span className="label-mono text-[9px] text-[color:var(--color-gold)] border border-[color:var(--color-gold)]/40 rounded px-1.5 py-0.5 shrink-0">
-                    {card.level}
+                    {displayLevel}
                   </span>
                 )}
+                <button
+                  type="button"
+                  onClick={() => speakEnglish(displayWord)}
+                  title="Pronounce"
+                  aria-label={`Pronounce ${displayWord}`}
+                  className="p-1.5 rounded-md text-muted-foreground hover:text-[color:var(--color-gold)] hover:bg-white/5 transition shrink-0"
+                >
+                  <Volume2 size={14} />
+                </button>
               </div>
               <button
+                type="button"
                 onClick={() => setFlipped(false)}
                 title="Back to word"
+                aria-label={`Hide answer and show ${displayWord}`}
                 className="p-1.5 rounded-md text-muted-foreground hover:text-foreground hover:bg-white/5 transition shrink-0 flex items-center gap-1"
               >
                 <RotateCcw size={13} />
                 <span className="label-mono text-[9px]">FRONT</span>
               </button>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 pb-2.5 mb-2.5 border-b border-white/5 shrink-0 relative z-[1]">
+              <div className="flex items-center gap-2 min-w-0">
+                {statusBadge}
+                {lifecycleStatus === "new" ? (
+                  <span className="text-[10px] text-muted-foreground">Not started</span>
+                ) : (
+                  <span
+                    className={`text-[10px] flex items-center gap-1 ${
+                      dueNow ? "text-amber-300" : "text-muted-foreground"
+                    }`}
+                  >
+                    <Clock size={10} /> {nextReviewText}
+                  </span>
+                )}
+              </div>
+              {lifecycleStatus === "new" ? (
+                <button
+                  type="button"
+                  onClick={startLearning}
+                  disabled={startMutation.isPending}
+                  aria-label={`Start learning ${displayWord}`}
+                  className="shrink-0 rounded-md border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-200 text-[10px] font-medium px-2 py-1 flex items-center gap-1.5 transition disabled:opacity-50"
+                >
+                  {startMutation.isPending ? (
+                    <Loader2 size={11} className="animate-spin" />
+                  ) : (
+                    <Play size={10} />
+                  )}
+                  {startMutation.isPending ? "Starting…" : "Start learning"}
+                </button>
+              ) : (
+                reviewsCount > 0 && (
+                  <span className="label-mono text-[9px] text-muted-foreground/60 shrink-0">
+                    {reviewsCount} review{reviewsCount === 1 ? "" : "s"}
+                  </span>
+                )
+              )}
             </div>
 
             <div className="flex-1 flex flex-col justify-start min-h-0 relative z-[1]">
@@ -347,7 +493,9 @@ export function VocabCard({
                     <p className="label-mono mb-0.5 text-[9px] tracking-[0.15em] text-muted-foreground/60 select-none">
                       DEFINITION
                     </p>
-                    <p className="leading-relaxed text-sm text-neutral-200">{detailCard.definition}</p>
+                    <p className="leading-relaxed text-sm text-neutral-200">
+                      {detailCard.definition}
+                    </p>
                   </section>
                 )}
 
@@ -358,7 +506,7 @@ export function VocabCard({
                     </p>
                     <p
                       className="text-[color:var(--color-gold)] text-sm"
-                      dangerouslySetInnerHTML={{ __html: detailCard.french }}
+                      dangerouslySetInnerHTML={{ __html: safeBasicHtml(detailCard.french) }}
                     />
                   </section>
                 )}
@@ -401,7 +549,9 @@ export function VocabCard({
                     <div className="space-y-2.5">
                       {detailCard.speaking_q1 && (
                         <div>
-                          <p className="text-sm text-neutral-200 font-medium">{detailCard.speaking_q1}</p>
+                          <p className="text-sm text-neutral-200 font-medium">
+                            {detailCard.speaking_q1}
+                          </p>
                           {detailCard.speaking_a1 && (
                             <p className="text-[13px] text-neutral-400 leading-relaxed mt-0.5">
                               {detailCard.speaking_a1}
@@ -411,7 +561,9 @@ export function VocabCard({
                       )}
                       {detailCard.speaking_q2 && (
                         <div>
-                          <p className="text-sm text-neutral-200 font-medium">{detailCard.speaking_q2}</p>
+                          <p className="text-sm text-neutral-200 font-medium">
+                            {detailCard.speaking_q2}
+                          </p>
                           {detailCard.speaking_a2 && (
                             <p className="text-[13px] text-neutral-400 leading-relaxed mt-0.5">
                               {detailCard.speaking_a2}
@@ -427,7 +579,10 @@ export function VocabCard({
                   <section className="pt-4 mt-1 border-t border-white/10 break-words">
                     <div className="pl-3 border-l-2 border-[color:var(--color-crimson)]/40">
                       <p className="label-mono mb-0.5 text-[9px] tracking-[0.15em] text-muted-foreground/60 select-none flex items-center gap-1.5">
-                        CLOZE <span className="text-[8px] text-muted-foreground/40 tracking-[0.1em]">· SELF-TEST</span>
+                        CLOZE{" "}
+                        <span className="text-[8px] text-muted-foreground/40 tracking-[0.1em]">
+                          · SELF-TEST
+                        </span>
                       </p>
                       <div
                         className="text-sm text-neutral-300"
@@ -442,12 +597,27 @@ export function VocabCard({
                     <Loader2 size={12} className="animate-spin" /> Loading card details…
                   </p>
                 )}
+
+                {flipped && !hasHeavyFields && detailQuery.isError && (
+                  <div className="pl-3 text-xs text-amber-200 space-y-1.5" role="alert">
+                    <p>Could not load this card&apos;s details.</p>
+                    <button
+                      type="button"
+                      onClick={() => void detailQuery.refetch()}
+                      disabled={detailQuery.isFetching}
+                      className="underline hover:text-white disabled:opacity-50"
+                    >
+                      {detailQuery.isFetching ? "Retrying…" : "Try again"}
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
 
             <div className="mt-auto pt-3 shrink-0 relative z-[1] border-t border-white/5">
               <div className="flex items-center justify-between h-8 min-h-[32px] max-h-[32px]">
                 <button
+                  type="button"
                   onClick={() => setOpenLesson(true)}
                   className="h-full bg-[var(--color-crimson)]/10 hover:bg-[var(--color-crimson)]/20 border border-[var(--color-crimson)]/30 text-white font-medium rounded-md px-3 text-xs flex items-center gap-1.5 transition shrink-0"
                 >
@@ -457,9 +627,27 @@ export function VocabCard({
 
                 <div className="flex items-center gap-1.5 shrink-0">
                   <button
+                    type="button"
+                    onClick={() => setEditOpen(true)}
+                    title="Edit card"
+                    aria-label={`Edit ${displayWord}`}
+                    className="p-1.5 h-8 w-8 rounded-md flex items-center justify-center border border-white/5 text-muted-foreground hover:text-white hover:bg-white/5 transition"
+                  >
+                    <Pencil size={14} />
+                  </button>
+
+                  <button
+                    type="button"
                     onClick={toggleExport}
+                    disabled={exportMutation.isPending}
                     title={!exported ? "Remove from export queue" : "Add to export queue"}
-                    className={`p-1.5 h-8 w-8 rounded-md flex items-center justify-center border transition ${
+                    aria-label={
+                      !exported
+                        ? `Remove ${displayWord} from the export queue`
+                        : `Add ${displayWord} to the export queue`
+                    }
+                    aria-pressed={!exported}
+                    className={`p-1.5 h-8 w-8 rounded-md flex items-center justify-center border transition disabled:opacity-50 ${
                       !exported
                         ? "border-[color:var(--color-gold)]/40 text-[color:var(--color-gold)] bg-[color:var(--color-gold)]/10"
                         : "border-white/5 text-muted-foreground hover:text-white hover:bg-white/5"
@@ -469,9 +657,17 @@ export function VocabCard({
                   </button>
 
                   <button
+                    type="button"
                     onClick={toggleNeedsReview}
+                    disabled={reviewMutation.isPending}
                     title={needsReview ? "Mark as reviewed" : "Flag for review"}
-                    className={`p-1.5 h-8 w-8 rounded-md flex items-center justify-center border transition ${
+                    aria-label={
+                      needsReview
+                        ? `Mark ${displayWord} as reviewed`
+                        : `Flag ${displayWord} for review`
+                    }
+                    aria-pressed={needsReview}
+                    className={`p-1.5 h-8 w-8 rounded-md flex items-center justify-center border transition disabled:opacity-50 ${
                       needsReview
                         ? "border-amber-500/40 text-amber-400 bg-amber-500/10 hover:bg-amber-500/20"
                         : "border-white/5 text-muted-foreground hover:text-amber-400 hover:border-amber-500/30 hover:bg-amber-500/5"
@@ -482,69 +678,22 @@ export function VocabCard({
 
                   {onDelete && (
                     <button
+                      type="button"
                       onClick={handleConfirmDelete}
+                      disabled={deleting}
                       title="Delete card"
-                      className="p-1.5 h-8 w-8 rounded-md flex items-center justify-center text-neutral-500 hover:text-red-400 hover:bg-red-500/10 border border-transparent hover:border-red-500/10 transition"
+                      aria-label={`Delete ${displayWord}`}
+                      className="p-1.5 h-8 w-8 rounded-md flex items-center justify-center text-neutral-500 hover:text-red-400 hover:bg-red-500/10 border border-transparent hover:border-red-500/10 transition disabled:opacity-50"
                     >
-                      <Trash2 size={14} />
+                      {deleting ? (
+                        <Loader2 size={14} className="animate-spin" />
+                      ) : (
+                        <Trash2 size={14} />
+                      )}
                     </button>
                   )}
                 </div>
               </div>
-
-              {showDetails && (
-                <div className="pt-3 mt-3 border-t border-white/5 space-y-2">
-                  <div className="flex flex-wrap gap-1 max-h-[52px] overflow-y-auto pr-0.5 custom-scrollbar">
-                    {tags.map((t) => (
-                      <span
-                        key={t}
-                        className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded bg-white/5 border border-white/10 text-neutral-200 whitespace-nowrap"
-                      >
-                        {t}
-                        <button
-                          onClick={() => toggleTag(t)}
-                          className="hover:text-red-400 transition-colors shrink-0"
-                        >
-                          <X size={10} />
-                        </button>
-                      </span>
-                    ))}
-                    {SUGGESTED_TAGS.filter((s) => !tags.includes(s)).map((s) => (
-                      <button
-                        key={s}
-                        onClick={() => toggleTag(s)}
-                        className="text-[11px] px-2 py-0.5 rounded border border-dashed border-white/10 text-muted-foreground hover:text-white hover:border-white/20 transition whitespace-nowrap"
-                      >
-                        + {s}
-                      </button>
-                    ))}
-                  </div>
-
-                  <form
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      if (!newTag.trim()) return;
-                      toggleTag(newTag);
-                      setNewTag("");
-                    }}
-                    className="flex gap-1 pt-0.5"
-                  >
-                    <input
-                      value={newTag}
-                      onChange={(e) => setNewTag(e.target.value)}
-                      placeholder="Add a tag..."
-                      className="flex-1 bg-black/40 border border-white/5 text-xs px-2.5 py-1.5 rounded-md focus:outline-none focus:border-[var(--color-crimson)] text-white placeholder-neutral-600"
-                      maxLength={30}
-                    />
-                    <button
-                      type="submit"
-                      className="px-2.5 py-1.5 rounded-md bg-neutral-900 hover:bg-neutral-800 text-xs border border-white/5 text-white transition-colors shrink-0"
-                    >
-                      <Plus size={13} />
-                    </button>
-                  </form>
-                </div>
-              )}
             </div>
           </article>
         </div>
@@ -553,14 +702,27 @@ export function VocabCard({
       {openLesson && (
         <FullLessonModal
           cardId={card.id}
-          word={card.word}
-          ipa={card.ipa ?? ""}
-          level={card.level ?? ""}
+          word={displayWord}
+          ipa={displayIpa ?? ""}
+          level={displayLevel ?? ""}
           initialNeedsReview={needsReview}
           onReviewChange={setNeedsReview}
           onClose={() => setOpenLesson(false)}
         />
       )}
+
+      {editOpen && (
+        <EditCardDialog
+          card={detailCard}
+          onClose={() => setEditOpen(false)}
+          onSaved={(patch) => {
+            setOverrides((prev) => ({ ...prev, ...patch }));
+          }}
+        />
+      )}
     </>
   );
 }
+
+/** Memoised so virtual-grid scroll ticks and parent re-renders skip unchanged cards. */
+export const VocabCard = memo(VocabCardComponent);

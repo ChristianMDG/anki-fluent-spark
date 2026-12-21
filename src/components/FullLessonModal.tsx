@@ -1,10 +1,13 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { X, RefreshCw, Volume2, Check } from "lucide-react";
+import { X, RefreshCw, Volume2, Check, Loader2 } from "lucide-react";
 import { useServerFn } from "@tanstack/react-start";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { generateFullLesson, type FullLesson } from "@/lib/vocab.functions";
-import { supabase } from "@/integrations/supabase/client";
+import { setCardNeedsReview } from "@/lib/queries";
+import { invalidateReviewBadges, patchLibraryCardCache } from "@/lib/card-cache";
+import { speakEnglish } from "@/lib/speech";
+import { useDialogA11y } from "@/hooks/use-dialog-a11y";
 import { toast } from "sonner";
 
 interface Props {
@@ -31,45 +34,50 @@ const SECTIONS = [
   { id: "quiz", label: "Quiz" },
 ] as const;
 
-export function FullLessonModal({ cardId, word, ipa, level, initialNeedsReview, onReviewChange, onClose }: Props) {
+export function FullLessonModal({
+  cardId,
+  word,
+  ipa,
+  level,
+  initialNeedsReview,
+  onReviewChange,
+  onClose,
+}: Props) {
   const genFn = useServerFn(generateFullLesson);
   const qc = useQueryClient();
-  const containerRef = useRef<HTMLDivElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const titleId = useId();
   const [activeSection, setActiveSection] = useState<string>("explanation");
   const [needsReview, setNeedsReview] = useState<boolean>(!!initialNeedsReview);
 
-  async function flagReview() {
-    if (needsReview) return;
-    setNeedsReview(true);
-    onReviewChange?.(true);
-    const { error } = await supabase
-      .from("cards")
-      .update({ needs_review: true })
-      .eq("id", cardId);
-    if (error) {
-      setNeedsReview(false);
-      onReviewChange?.(false);
-      return toast.error(error.message);
+  useDialogA11y({ containerRef: dialogRef, onClose });
+
+  async function updateReviewFlag(next: boolean, successMessage?: string) {
+    const previous = needsReview;
+    setNeedsReview(next);
+    onReviewChange?.(next);
+    patchLibraryCardCache(qc, cardId, { needs_review: next });
+    try {
+      await setCardNeedsReview(cardId, next);
+      invalidateReviewBadges(qc);
+      if (successMessage) toast.success(successMessage);
+    } catch (err) {
+      setNeedsReview(previous);
+      onReviewChange?.(previous);
+      patchLibraryCardCache(qc, cardId, { needs_review: previous });
+      toast.error(err instanceof Error ? err.message : "Could not update the review flag.");
     }
-    qc.invalidateQueries({ queryKey: ["cards"] });
-    qc.invalidateQueries({ queryKey: ["stats"] });
   }
 
-  async function clearReview() {
-    setNeedsReview(false);
-    onReviewChange?.(false);
-    const { error } = await supabase
-      .from("cards")
-      .update({ needs_review: false })
-      .eq("id", cardId);
-    if (error) {
-      setNeedsReview(true);
-      onReviewChange?.(true);
-      return toast.error(error.message);
-    }
-    qc.invalidateQueries({ queryKey: ["cards"] });
-    qc.invalidateQueries({ queryKey: ["stats"] });
-    toast.success("Marked as reviewed");
+  function flagReview() {
+    if (needsReview) return;
+    void updateReviewFlag(true);
+  }
+
+  function clearReview() {
+    if (!needsReview) return;
+    void updateReviewFlag(false, "Marked as reviewed");
   }
 
   const query = useQuery({
@@ -78,8 +86,18 @@ export function FullLessonModal({ cardId, word, ipa, level, initialNeedsReview, 
     staleTime: Infinity,
   });
 
+  const regenerate = useMutation({
+    mutationFn: () => genFn({ data: { cardId, force: true } }) as Promise<FullLesson>,
+    onSuccess: (fresh) => {
+      qc.setQueryData(["lesson", cardId], fresh);
+      toast.success("Lesson regenerated");
+    },
+    onError: (err) =>
+      toast.error(err instanceof Error ? err.message : "Could not regenerate lesson."),
+  });
+
   useEffect(() => {
-    const c = containerRef.current;
+    const c = scrollRef.current;
     if (!c || !query.data) return;
     const obs = new IntersectionObserver(
       (entries) => {
@@ -96,79 +114,87 @@ export function FullLessonModal({ cardId, word, ipa, level, initialNeedsReview, 
     return () => obs.disconnect();
   }, [query.data]);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
-
-  async function regenerate() {
-    try {
-      const fresh = await genFn({ data: { cardId, force: true } });
-      qc.setQueryData(["lesson", cardId], fresh);
-      toast.success("Lesson regenerated");
-    } catch (e) {
-      toast.error((e as Error).message);
-    }
-  }
-
   function speak(text: string) {
-    if (typeof window === "undefined" || !window.speechSynthesis) return;
-    const u = new SpeechSynthesisUtterance(text);
-    u.lang = "en-US";
-    u.rate = 0.95;
-    window.speechSynthesis.cancel();
-    window.speechSynthesis.speak(u);
+    speakEnglish(text, 0.95);
   }
 
   const scrollTo = (id: string) => {
-    containerRef.current?.querySelector(`#${id}`)?.scrollIntoView({ behavior: "smooth", block: "start" });
+    scrollRef.current?.querySelector(`#${id}`)?.scrollIntoView({
+      behavior: "smooth",
+      block: "start",
+    });
   };
-
-  const [mounted, setMounted] = useState(false);
-
-  useEffect(() => {
-    setMounted(true);
-  }, []);
 
   const lesson = query.data;
 
-  if (!mounted || typeof document === "undefined") return null;
+  if (typeof document === "undefined") return null;
 
   return createPortal(
     <div className="fixed inset-0 z-[100] bg-black/75 backdrop-blur-md flex md:items-center md:p-6">
-      <div className="glass-panel w-full h-full md:h-[92vh] md:max-w-3xl md:mx-auto flex flex-col overflow-hidden">
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        className="glass-panel w-full h-full md:h-[92vh] md:max-w-3xl md:mx-auto flex flex-col overflow-hidden"
+      >
         <header className="sticky top-0 z-10 flex items-center justify-between p-4 md:p-5 border-b border-[color:var(--color-border)] bg-black/40 backdrop-blur">
-          <div>
-            <h2 className="text-xl md:text-2xl font-bold">{word}</h2>
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <h2 id={titleId} className="text-xl md:text-2xl font-bold truncate">
+                {word}
+              </h2>
+              {word && (
+                <button
+                  type="button"
+                  onClick={() => speak(word)}
+                  title="Pronounce"
+                  aria-label={`Pronounce ${word}`}
+                  className="p-1.5 rounded-md text-muted-foreground hover:text-[color:var(--color-gold)] hover:bg-white/5 transition shrink-0"
+                >
+                  <Volume2 size={16} />
+                </button>
+              )}
+            </div>
             <div className="text-xs text-muted-foreground mt-0.5 flex gap-2">
               {ipa && <span className="font-mono">{ipa}</span>}
               {level && <span className="label-mono text-[color:var(--color-gold)]">{level}</span>}
             </div>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 shrink-0">
             {needsReview && (
               <button
+                type="button"
                 onClick={clearReview}
                 className="hidden sm:flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-md border border-amber-500/40 text-amber-300 hover:bg-amber-500/10 transition"
               >
                 <Check size={13} /> Mark as reviewed
               </button>
             )}
-            <button onClick={onClose} className="p-2 hover:bg-white/10 rounded-lg">
+            <button
+              type="button"
+              data-autofocus
+              onClick={onClose}
+              aria-label="Close lesson"
+              className="p-2 hover:bg-white/10 rounded-lg"
+            >
               <X size={20} />
             </button>
           </div>
         </header>
 
-
         {lesson && (
-          <div className="border-b border-[color:var(--color-border)] overflow-x-auto">
+          <nav
+            aria-label="Lesson sections"
+            className="border-b border-[color:var(--color-border)] overflow-x-auto"
+          >
             <div className="flex gap-1 px-4 py-2 min-w-max">
               {SECTIONS.map((s) => (
                 <button
+                  type="button"
                   key={s.id}
                   onClick={() => scrollTo(s.id)}
+                  aria-current={activeSection === s.id ? "true" : undefined}
                   className={`text-xs px-2.5 py-1 rounded-md label-mono transition ${
                     activeSection === s.id
                       ? "bg-[color:var(--color-crimson)]/40 text-foreground"
@@ -179,16 +205,23 @@ export function FullLessonModal({ cardId, word, ipa, level, initialNeedsReview, 
                 </button>
               ))}
             </div>
-          </div>
+          </nav>
         )}
 
-        <div ref={containerRef} className="flex-1 overflow-y-auto">
+        <div ref={scrollRef} className="flex-1 overflow-y-auto">
           <div className="max-w-[640px] mx-auto px-5 md:px-8 py-6 space-y-8">
             {query.isLoading && <LoadingLesson />}
             {query.isError && (
-              <div className="text-center py-12">
-                <p className="text-destructive-foreground">Error: {(query.error as Error).message}</p>
-                <button onClick={() => query.refetch()} className="btn-crimson mt-4 rounded-lg px-4 py-2">
+              <div className="text-center py-12" role="alert">
+                <p className="text-destructive-foreground">
+                  Error:{" "}
+                  {query.error instanceof Error ? query.error.message : "Could not load lesson"}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => void query.refetch()}
+                  className="btn-crimson mt-4 rounded-lg px-4 py-2"
+                >
                   Retry
                 </button>
               </div>
@@ -230,7 +263,9 @@ export function FullLessonModal({ cardId, word, ipa, level, initialNeedsReview, 
                       <ul className="space-y-1.5 text-sm">
                         {lesson.synonyms?.map((s, i) => (
                           <li key={i}>
-                            <span className="font-semibold text-[color:var(--color-gold)]">{s.word}</span>
+                            <span className="font-semibold text-[color:var(--color-gold)]">
+                              {s.word}
+                            </span>
                             <span className="text-muted-foreground"> — {s.nuance}</span>
                           </li>
                         ))}
@@ -241,7 +276,9 @@ export function FullLessonModal({ cardId, word, ipa, level, initialNeedsReview, 
                       <ul className="space-y-1.5 text-sm">
                         {lesson.antonyms?.map((s, i) => (
                           <li key={i}>
-                            <span className="font-semibold text-[color:var(--color-gold)]">{s.word}</span>
+                            <span className="font-semibold text-[color:var(--color-gold)]">
+                              {s.word}
+                            </span>
                             <span className="text-muted-foreground"> — {s.nuance}</span>
                           </li>
                         ))}
@@ -281,6 +318,7 @@ export function FullLessonModal({ cardId, word, ipa, level, initialNeedsReview, 
 
                 <Section id="reading" title="Reading">
                   <button
+                    type="button"
                     onClick={() => speak(lesson.readingPassage)}
                     className="text-xs flex items-center gap-1 mb-2 text-muted-foreground hover:text-foreground"
                   >
@@ -291,6 +329,7 @@ export function FullLessonModal({ cardId, word, ipa, level, initialNeedsReview, 
 
                 <Section id="dialogue" title={lesson.dialogue?.title || "Dialogue"}>
                   <button
+                    type="button"
                     onClick={() =>
                       speak(lesson.dialogue.lines.map((l) => `${l.speaker}: ${l.text}`).join(". "))
                     }
@@ -322,7 +361,10 @@ export function FullLessonModal({ cardId, word, ipa, level, initialNeedsReview, 
                 <Section id="speak" title="Speak it out" tone="orange">
                   <ul className="space-y-3">
                     {lesson.speakingPrompts?.map((p, i) => (
-                      <li key={i} className="p-3 rounded-lg bg-amber-950/20 border border-amber-500/30">
+                      <li
+                        key={i}
+                        className="p-3 rounded-lg bg-amber-950/20 border border-amber-500/30"
+                      >
                         {p}
                       </li>
                     ))}
@@ -331,15 +373,21 @@ export function FullLessonModal({ cardId, word, ipa, level, initialNeedsReview, 
 
                 <Section id="quiz" title="Quiz" tone="red">
                   <Quiz quiz={lesson.quiz} onWrong={flagReview} />
-
                 </Section>
 
                 <div className="pt-4 border-t border-[color:var(--color-border)]">
                   <button
-                    onClick={regenerate}
-                    className="flex items-center gap-2 text-sm text-muted-foreground hover:text-foreground"
+                    type="button"
+                    onClick={() => regenerate.mutate()}
+                    disabled={regenerate.isPending}
+                    className="flex items-center gap-2 text-sm text-muted-foreground hover:text-foreground disabled:opacity-50"
                   >
-                    <RefreshCw size={14} /> Regenerate lesson
+                    {regenerate.isPending ? (
+                      <Loader2 size={14} className="animate-spin" />
+                    ) : (
+                      <RefreshCw size={14} />
+                    )}
+                    {regenerate.isPending ? "Regenerating lesson…" : "Regenerate lesson"}
                   </button>
                 </div>
               </>
@@ -348,7 +396,7 @@ export function FullLessonModal({ cardId, word, ipa, level, initialNeedsReview, 
         </div>
       </div>
     </div>,
-    document.body
+    document.body,
   );
 }
 
@@ -398,6 +446,7 @@ function QuizItem({ q, onWrong }: { q: FullLesson["quiz"][number]; onWrong?: () 
           const revealed = picked !== null;
           return (
             <button
+              type="button"
               key={i}
               disabled={revealed}
               onClick={() => {
@@ -419,9 +468,7 @@ function QuizItem({ q, onWrong }: { q: FullLesson["quiz"][number]; onWrong?: () 
           );
         })}
       </div>
-      {picked !== null && (
-        <p className="text-sm text-muted-foreground mt-2">{q.explanation}</p>
-      )}
+      {picked !== null && <p className="text-sm text-muted-foreground mt-2">{q.explanation}</p>}
     </div>
   );
 }
@@ -442,7 +489,7 @@ function highlightWord(text: string, word: string) {
 
 function LoadingLesson() {
   return (
-    <div className="space-y-4 animate-pulse">
+    <div className="space-y-4 animate-pulse" role="status" aria-label="Generating lesson">
       <div className="h-4 bg-white/5 rounded w-1/3" />
       <div className="h-3 bg-white/5 rounded" />
       <div className="h-3 bg-white/5 rounded w-4/5" />
