@@ -1,14 +1,19 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Mic, Square, Play, Save, RotateCcw, ChevronDown, X, Loader2, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { PitchContourChart } from "@/components/fluency/PitchContourChart";
 import { useVideoPlayer } from "@/lib/video-player-context";
 import { getSpeechRecognitionCtor, type SpeechRecognitionLike } from "@/lib/speech";
-import { analyzePitchContour } from "@/lib/pitch-analyzer";
 import { supabase } from "@/integrations/supabase/client";
+
+// Heavy chart (recharts + pitch analysis) is code-split and loaded on demand.
+const PitchContourChart = lazy(() =>
+  import("@/components/fluency/PitchContourChart").then((m) => ({
+    default: m.PitchContourChart,
+  })),
+);
 import {
   alignWords, formatSegmentTime, isValidSegment, lastEightSeconds, MAX_REFERENCE_BYTES,
   recordingLimit, rhythmDescription, sameSegment, segmentWav, speechDuration,
@@ -209,6 +214,7 @@ export function ShadowingComparePanel() {
     if (captured) {
       try {
         const blob = await captured;
+        const { analyzePitchContour } = await import("@/lib/pitch-analyzer");
         const pitch = await analyzePitchContour(blob);
         if (pitch.validPointCount >= 3) return { blob, note: "Reference audio captured from this segment." };
       } catch { /* Try only the size-bounded fallback. */ }
@@ -216,6 +222,7 @@ export function ShadowingComparePanel() {
     if (player.uploadedUrl) {
       try {
         const blob = await smallReference(player.uploadedUrl, segmentStart, segmentEnd, signal);
+        const { analyzePitchContour } = await import("@/lib/pitch-analyzer");
         if (blob && (await analyzePitchContour(blob)).validPointCount >= 3) return { blob, note: "Reference audio extracted using the small-file fallback (50 MB maximum)." };
       } catch { /* Playback and recording remain available. */ }
     }
@@ -412,7 +419,9 @@ export function ShadowingComparePanel() {
           <div className="space-y-1"><h3 className="label-mono">Rhythm</h3>
             {ratio !== null ? <><p className="text-sm">Duration ratio: ~{ratio.toFixed(1)}×</p><p className="text-xs text-muted-foreground">{rhythmDescription(ratio)} Compared with the full selected segment, including its pauses.</p></> : <p className="text-xs text-muted-foreground">{free ? "No reference timing is available for free recordings." : "No clear speech was detected, or rhythm analysis was unavailable."}</p>}
           </div>
-          <PitchContourChart blob={take.blob} referenceBlob={take.reference} normalized framed={false} />
+          <Suspense fallback={<div className="glass-panel p-4 mt-3 text-xs text-muted-foreground">Loading pitch chart…</div>}>
+            <PitchContourChart blob={take.blob} referenceBlob={take.reference} normalized framed={false} />
+          </Suspense>
           <p className="text-xs text-muted-foreground">{take.referenceNote}</p>
           {comparison ? <div className="space-y-2">
             <h3 className="label-mono">Words recognized · {comparison.accuracy}%</h3>

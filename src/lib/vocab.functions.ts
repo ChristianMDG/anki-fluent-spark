@@ -1,6 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { z } from "zod";
+import type { CardSourceType } from "@/components/VocabCard";
 import { parseCard } from "./parse-card";
 
 export interface FullLesson {
@@ -118,8 +119,25 @@ async function callAI(system: string, user: string, jsonMode = false): Promise<s
 // ---------- Generate Card ----------
 export const generateVocabCard = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: { word: string; level?: string }) =>
-    z.object({ word: z.string().trim().min(1).max(200), level: z.string().max(10).optional() }).parse(d),
+  .inputValidator(
+    (d: {
+      word: string;
+      level?: string;
+      sourceType?: CardSourceType;
+      sourceRef?: string;
+      sourceContext?: string;
+    }) =>
+      z
+        .object({
+          word: z.string().trim().min(1).max(200),
+          level: z.string().max(10).optional(),
+          sourceType: z
+            .enum(["manual", "shadowing", "reading", "pronunciation", "grammar"])
+            .optional(),
+          sourceRef: z.string().trim().max(300).optional(),
+          sourceContext: z.string().trim().max(1000).optional(),
+        })
+        .parse(d),
   )
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
@@ -149,6 +167,9 @@ export const generateVocabCard = createServerFn({ method: "POST" })
         speaking_q2: parsed.speaking_q2,
         speaking_a2: parsed.speaking_a2,
         tags: parsed.tags,
+        source_type: data.sourceType ?? null,
+        source_ref: data.sourceRef || null,
+        source_context: data.sourceContext || null,
       })
       .select()
       .single();

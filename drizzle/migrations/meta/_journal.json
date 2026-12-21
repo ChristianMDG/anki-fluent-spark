@@ -29,6 +29,20 @@
       "when": 1797405482176,
       "tag": "0003_restrict_book_estimate_cache_writes",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1797405482177,
+      "tag": "0004_grammar_error_patterns_and_storage_buckets",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1797405482178,
+      "tag": "0005_cards_provenance_and_indexes",
+      "breakpoints": true
     }
   ]
 }

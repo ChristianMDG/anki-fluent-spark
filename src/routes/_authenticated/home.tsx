@@ -1,78 +1,27 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useQuery } from "@tanstack/react-query";
-import { supabase } from "@/integrations/supabase/client";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { AlertTriangle, ArrowRight, Target, Flame, Play, Layers, Sparkles } from "lucide-react";
 import { DailyGoalCard } from "@/components/DailyGoalCard";
 import { ListenVsProduceCard } from "@/components/ListenVsProduceCard";
 import { ContributionGrid } from "@/components/ContributionGrid";
+import { ModuleCard, PRACTICE_MODULES } from "@/components/ModuleCard";
+import { fetchHomeStats } from "@/lib/queries";
 
 export const Route = createFileRoute("/_authenticated/home")({
+  loader: async ({ context }) => {
+    await context.queryClient.ensureQueryData({
+      queryKey: ["stats"],
+      queryFn: fetchHomeStats,
+    });
+  },
   component: HomePage,
 });
 
 function HomePage() {
   const stats = useQuery({
     queryKey: ["stats"],
-    queryFn: async () => {
-      const oneWeekAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
-      const now = new Date().toISOString();
-      const [
-        cards,
-        cardsWeek,
-        lessons,
-        lessonsWeek,
-        videos,
-        videosWeek,
-        dueCardsResult,
-        sessions,
-      ] = await Promise.all([
-        supabase.from("cards").select("id", { count: "exact", head: true }),
-        supabase.from("cards").select("id", { count: "exact", head: true }).gte("created_at", oneWeekAgo),
-        supabase.from("lessons").select("id", { count: "exact", head: true }),
-        supabase.from("lessons").select("id", { count: "exact", head: true }).gte("created_at", oneWeekAgo),
-        supabase.from("shadowing_videos").select("id", { count: "exact", head: true }),
-        supabase.from("shadowing_videos").select("id", { count: "exact", head: true }).gte("created_at", oneWeekAgo),
-        supabase.from("cards").select("id", { count: "exact", head: true }).lte("due_at", now),
-        supabase.from("fluency_sessions").select("completed_at").not("completed_at", "is", null).order("completed_at", { ascending: false }),
-      ]);
-
-      let dueCardsCount = 0;
-      if (dueCardsResult.error) {
-        // Fallback if due_at column doesn't exist on remote DB yet
-        const { data: allCards } = await supabase.from("cards").select("created_at" as any);
-        if (allCards) dueCardsCount = allCards.length;
-      } else {
-        dueCardsCount = dueCardsResult.count ?? 0;
-      }
-
-      // Calculate streak
-      let streak = 0;
-      if (sessions.data && sessions.data.length > 0) {
-        const days = new Set(
-          sessions.data.map((r) => new Date(r.completed_at as string).toISOString().slice(0, 10)),
-        );
-        const cursor = new Date();
-        // If today not present, start from yesterday
-        if (!days.has(cursor.toISOString().slice(0, 10))) {
-          cursor.setDate(cursor.getDate() - 1);
-        }
-        while (days.has(cursor.toISOString().slice(0, 10))) {
-          streak++;
-          cursor.setDate(cursor.getDate() - 1);
-        }
-      }
-
-      return {
-        cards: cards.count ?? 0,
-        cardsWeek: cardsWeek.count ?? 0,
-        lessons: lessons.count ?? 0,
-        lessonsWeek: lessonsWeek.count ?? 0,
-        videos: videos.count ?? 0,
-        videosWeek: videosWeek.count ?? 0,
-        dueCards: dueCardsCount,
-        streak,
-      };
-    },
+    queryFn: fetchHomeStats,
+    placeholderData: keepPreviousData,
   });
 
   const dueCount = stats.data?.dueCards ?? 0;
@@ -191,6 +140,29 @@ function HomePage() {
             </>
           )}
         </div>
+
+        {/* Practice modules — shared cards with the Practice hub */}
+        <section className="space-y-3">
+          <div className="flex items-end justify-between">
+            <div>
+              <p className="label-mono text-[color:var(--color-gold)]">Practice</p>
+              <h2 className="font-audiowide text-sm uppercase tracking-wider text-white mt-1">
+                Training Modules
+              </h2>
+            </div>
+            <Link
+              to="/practice"
+              className="font-audiowide text-[10px] uppercase tracking-widest text-neutral-400 hover:text-[var(--color-gold)] transition-colors flex items-center gap-1"
+            >
+              Open hub <ArrowRight size={12} />
+            </Link>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            {PRACTICE_MODULES.map((module) => (
+              <ModuleCard key={module.id} module={module} />
+            ))}
+          </div>
+        </section>
 
         {/* Tactical Bento Grid */}
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">

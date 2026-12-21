@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Book,
   Plus,
@@ -13,13 +13,17 @@ import {
   RotateCcw,
   Eye,
   Flag,
+  Loader2,
 } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { grammarToHtml, examplesToHtml, clozeToHtml } from "@/lib/parse-card";
 import { toast } from "sonner";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { fetchCardDetail } from "@/lib/queries";
 import { FullLessonModal } from "./FullLessonModal";
 import { confirmDialog } from "@/components/ConfirmDialog";
+
+export type CardSourceType = "manual" | "shadowing" | "reading" | "pronunciation" | "grammar";
 
 export interface CardRow {
   id: string;
@@ -29,9 +33,10 @@ export interface CardRow {
   level: string | null;
   definition: string | null;
   french: string | null;
-  grammar: string | null;
-  examples: string | null;
-  cloze: string | null;
+  // Heavy fields: omitted on the light Library list, fetched lazily on flip.
+  grammar?: string | null;
+  examples?: string | null;
+  cloze?: string | null;
   speaking_q1?: string | null;
   speaking_a1?: string | null;
   speaking_q2?: string | null;
@@ -43,6 +48,7 @@ export interface CardRow {
   interval_days?: number;
   repetitions?: number;
   due_at?: string;
+  created_at?: string;
   last_reviewed_at?: string | null;
   last_grammar_drill_at?: string | null;
   card_state?: "new" | "learning" | "review" | "relearning";
@@ -52,6 +58,9 @@ export interface CardRow {
   fsrs_state?: "new" | "learning" | "review" | "relearning" | null;
   fsrs_step?: number | null;
   fsrs_last_review?: string | null;
+  source_type?: CardSourceType | null;
+  source_ref?: string | null;
+  source_context?: string | null;
 }
 
 const SUGGESTED_TAGS = ["Interview", "Daily Life", "Tech", "Travel", "Academic"];
@@ -89,6 +98,32 @@ export function VocabCard({
   const [needsReview, setNeedsReview] = useState(card.needs_review);
   const [newTag, setNewTag] = useState("");
   const qc = useQueryClient();
+
+  // Light Library rows omit the heavy fields; fetch them on first flip and let
+  // React Query cache the detail for subsequent flips / visits.
+  const hasHeavyFields =
+    card.grammar !== undefined ||
+    card.examples !== undefined ||
+    card.cloze !== undefined ||
+    card.speaking_q1 !== undefined;
+  const detailQuery = useQuery({
+    queryKey: ["card-detail", card.id],
+    queryFn: () => fetchCardDetail(card.id),
+    enabled: flipped && !hasHeavyFields,
+    staleTime: 5 * 60_000,
+  });
+  const detailCard: CardRow =
+    hasHeavyFields || !detailQuery.data ? card : { ...card, ...detailQuery.data };
+
+  // Bulk actions (export all, review-mode flags) update the row in Supabase and
+  // invalidate the list query. Keep the local optimistic state in sync with the
+  // refreshed row, otherwise the card keeps showing a stale badge.
+  const tagsKey = (card.tags ?? []).join("\u0000");
+  useEffect(() => {
+    setExported(card.exported);
+    setNeedsReview(card.needs_review);
+    setTags(tagsKey ? tagsKey.split("\u0000") : []);
+  }, [card.exported, card.needs_review, tagsKey]);
 
   async function toggleExport() {
     const nextExportedValue = !exported;
@@ -307,73 +342,79 @@ export function VocabCard({
                   layout === "sidebar" ? "max-h-[440px]" : "flex-1"
                 } custom-scrollbar`}
               >
-                {card.definition && (
+                {detailCard.definition && (
                   <section className="pl-3 border-l-2 border-[color:var(--color-crimson)]/40 break-words">
                     <p className="label-mono mb-0.5 text-[9px] tracking-[0.15em] text-muted-foreground/60 select-none">
                       DEFINITION
                     </p>
-                    <p className="leading-relaxed text-sm text-neutral-200">{card.definition}</p>
+                    <p className="leading-relaxed text-sm text-neutral-200">{detailCard.definition}</p>
                   </section>
                 )}
 
-                {card.french && (
+                {detailCard.french && (
                   <section className="pl-3 border-l-2 border-[color:var(--color-gold)]/40 break-words">
                     <p className="label-mono mb-0.5 text-[9px] tracking-[0.15em] text-muted-foreground/60 select-none">
                       FRANÇAIS
                     </p>
                     <p
                       className="text-[color:var(--color-gold)] text-sm"
-                      dangerouslySetInnerHTML={{ __html: card.french }}
+                      dangerouslySetInnerHTML={{ __html: detailCard.french }}
                     />
                   </section>
                 )}
 
-                {card.examples && (
+                {detailCard.source_context && (
+                  <p className="pl-3 text-[11px] leading-snug text-muted-foreground italic break-words">
+                    Seen in: {detailCard.source_context}
+                  </p>
+                )}
+
+                {detailCard.examples && (
                   <section className="pl-3 border-l-2 border-white/10 break-words">
                     <p className="label-mono mb-0.5 text-[9px] tracking-[0.15em] text-muted-foreground/60 select-none">
                       EXAMPLES
                     </p>
                     <div
                       className="text-sm text-neutral-300 leading-relaxed"
-                      dangerouslySetInnerHTML={{ __html: examplesToHtml(card.examples) }}
+                      dangerouslySetInnerHTML={{ __html: examplesToHtml(detailCard.examples) }}
                     />
                   </section>
                 )}
 
-                {card.grammar && (
+                {detailCard.grammar && (
                   <section className="pl-3 border-l-2 border-white/10 break-words">
                     <p className="label-mono mb-0.5 text-[9px] tracking-[0.15em] text-muted-foreground/60 select-none">
                       GRAMMAR
                     </p>
                     <div
                       className="text-sm text-neutral-300"
-                      dangerouslySetInnerHTML={{ __html: grammarToHtml(card.grammar) }}
+                      dangerouslySetInnerHTML={{ __html: grammarToHtml(detailCard.grammar) }}
                     />
                   </section>
                 )}
 
-                {(card.speaking_q1 || card.speaking_q2) && (
+                {(detailCard.speaking_q1 || detailCard.speaking_q2) && (
                   <section className="pl-3 border-l-2 border-[color:var(--color-gold)]/40 break-words">
                     <p className="label-mono mb-1 text-[9px] tracking-[0.15em] text-muted-foreground/60 select-none">
                       SPEAKING PRACTICE
                     </p>
                     <div className="space-y-2.5">
-                      {card.speaking_q1 && (
+                      {detailCard.speaking_q1 && (
                         <div>
-                          <p className="text-sm text-neutral-200 font-medium">{card.speaking_q1}</p>
-                          {card.speaking_a1 && (
+                          <p className="text-sm text-neutral-200 font-medium">{detailCard.speaking_q1}</p>
+                          {detailCard.speaking_a1 && (
                             <p className="text-[13px] text-neutral-400 leading-relaxed mt-0.5">
-                              {card.speaking_a1}
+                              {detailCard.speaking_a1}
                             </p>
                           )}
                         </div>
                       )}
-                      {card.speaking_q2 && (
+                      {detailCard.speaking_q2 && (
                         <div>
-                          <p className="text-sm text-neutral-200 font-medium">{card.speaking_q2}</p>
-                          {card.speaking_a2 && (
+                          <p className="text-sm text-neutral-200 font-medium">{detailCard.speaking_q2}</p>
+                          {detailCard.speaking_a2 && (
                             <p className="text-[13px] text-neutral-400 leading-relaxed mt-0.5">
-                              {card.speaking_a2}
+                              {detailCard.speaking_a2}
                             </p>
                           )}
                         </div>
@@ -382,7 +423,7 @@ export function VocabCard({
                   </section>
                 )}
 
-                {card.cloze && (
+                {detailCard.cloze && (
                   <section className="pt-4 mt-1 border-t border-white/10 break-words">
                     <div className="pl-3 border-l-2 border-[color:var(--color-crimson)]/40">
                       <p className="label-mono mb-0.5 text-[9px] tracking-[0.15em] text-muted-foreground/60 select-none flex items-center gap-1.5">
@@ -390,10 +431,16 @@ export function VocabCard({
                       </p>
                       <div
                         className="text-sm text-neutral-300"
-                        dangerouslySetInnerHTML={{ __html: clozeToHtml(card.cloze) }}
+                        dangerouslySetInnerHTML={{ __html: clozeToHtml(detailCard.cloze) }}
                       />
                     </div>
                   </section>
+                )}
+
+                {flipped && !hasHeavyFields && detailQuery.isLoading && (
+                  <p className="text-xs text-muted-foreground flex items-center gap-2 pl-3">
+                    <Loader2 size={12} className="animate-spin" /> Loading card details…
+                  </p>
                 )}
               </div>
             </div>

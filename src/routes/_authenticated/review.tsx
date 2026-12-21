@@ -1,8 +1,10 @@
-import { useState, useMemo, useEffect } from "react";
+import { useState, useMemo, useEffect, useRef } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { VocabCard, CardRow } from "@/components/VocabCard";
+import { fetchDueQueue, QUERY_FRESHNESS } from "@/lib/queries";
+import { afterPaint, perfMark, perfMeasure } from "@/lib/perf";
 import {
   gradeCard,
   previewFsrsGrades,
@@ -13,6 +15,12 @@ import { CheckCircle2, RotateCcw, Library, Clock, Play, Undo2 } from "lucide-rea
 import { toast } from "sonner";
 
 export const Route = createFileRoute("/_authenticated/review")({
+  loader: async ({ context }) => {
+    await context.queryClient.ensureQueryData({
+      queryKey: ["cards", "due-queue"],
+      queryFn: fetchDueQueue,
+    });
+  },
   component: ReviewPage,
 });
 
@@ -33,43 +41,17 @@ function ReviewPage() {
   }, []);
 
   // Initial fetch of due cards (due_at <= now())
-  const { data: initialDueCards, isLoading, refetch } = useQuery({
+  const {
+    data: initialDueCards,
+    isLoading,
+    isError,
+    error,
+    refetch,
+  } = useQuery({
     queryKey: ["cards", "due-queue"],
-    queryFn: async () => {
-      const nowIso = new Date().toISOString();
-
-      // Primary query: filter by due_at <= now()
-      const { data, error } = await supabase
-        .from("cards")
-        .select("*")
-        .lte("due_at", nowIso)
-        .order("due_at", { ascending: true })
-        .limit(50);
-
-      if (!error) {
-        return (data ?? []) as CardRow[];
-      }
-
-      // Fallback query if due_at column does not exist on remote database yet
-      const { data: fallbackData, error: fallbackErr } = await supabase
-        .from("cards")
-        .select("*")
-        .order("created_at", { ascending: false })
-        .limit(100);
-
-      if (fallbackErr) {
-        toast.error("Failed to load review queue: " + fallbackErr.message);
-        throw fallbackErr;
-      }
-
-      const dueFallback = (fallbackData ?? []).filter((c: any) => {
-        if (!c.due_at) return true;
-        return new Date(c.due_at).getTime() <= new Date().getTime();
-      });
-
-      return dueFallback.slice(0, 50) as CardRow[];
-    },
-    staleTime: 1000 * 60,
+    queryFn: fetchDueQueue,
+    staleTime: QUERY_FRESHNESS.dueQueue,
+    placeholderData: keepPreviousData,
   });
 
   // Sync initial query results into live session queue
@@ -90,6 +72,19 @@ function ReviewPage() {
   }, [queue]);
 
   const currentCard = sortedQueue.length > 0 ? sortedQueue[0] : null;
+
+  // Dev-only perf: time from Review mount until the first card is painted.
+  const reviewPerfDone = useRef(false);
+  useEffect(() => {
+    perfMark("review:mount");
+  }, []);
+  useEffect(() => {
+    if (!currentCard || reviewPerfDone.current) return;
+    reviewPerfDone.current = true;
+    return afterPaint(() => {
+      perfMeasure("review:first-card", "review:mount", `"${currentCard.word}"`);
+    });
+  }, [currentCard]);
 
   // Check if current card's due time has arrived or is in future
   const currentCardDueMs = currentCard?.due_at
@@ -148,7 +143,9 @@ function ReviewPage() {
         .eq("id", currentCard.id);
 
       if (error) {
-        console.warn("Card FSRS update warning:", error.message);
+        // Do not silently advance: a failed write means the schedule was never
+        // persisted, so the card would keep reappearing as "due" forever.
+        throw new Error(error.message);
       }
 
       // Check horizon: if new due_at is within short horizon (~20 mins from now), re-insert into live queue
@@ -168,7 +165,12 @@ function ReviewPage() {
       qc.invalidateQueries({ queryKey: ["cards"] });
       qc.invalidateQueries({ queryKey: ["stats"] });
     } catch (err) {
-      toast.error("An error occurred saving FSRS review state.");
+      setUndoSnapshot(null);
+      toast.error(
+        err instanceof Error
+          ? `Review not saved: ${err.message}`
+          : "Review not saved. Please try again.",
+      );
     } finally {
       setIsSubmitting(false);
     }
@@ -274,6 +276,25 @@ function ReviewPage() {
 
     return { newCount, learningCount, reviewCount };
   }, [queue]);
+
+  if (isError) {
+    return (
+      <div className="max-w-2xl mx-auto py-12 px-4 text-center space-y-4">
+        <div className="glass-panel p-8 border-t-4 border-t-amber-500 bg-black/40 rounded-3xl space-y-3">
+          <h1 className="text-xl font-bold text-white">Could not load your review queue</h1>
+          <p className="text-sm text-neutral-400 break-words">
+            {error instanceof Error ? error.message : "Unexpected error while loading cards."}
+          </p>
+          <button
+            onClick={() => refetch()}
+            className="btn-crimson font-audiowide text-xs tracking-widest uppercase rounded-xl px-6 py-3"
+          >
+            Try again
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   if (isLoading || queue === null) {
     return <ReviewCardSkeleton />;

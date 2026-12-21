@@ -1,10 +1,18 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useServerFn } from "@tanstack/react-start";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { generateVocabCard } from "@/lib/vocab.functions";
 import { VocabCard, type CardRow } from "@/components/VocabCard";
+import { VirtualCardGrid } from "@/components/VirtualCardGrid";
+import {
+  fetchCardsByIds,
+  fetchLibraryCards,
+  fetchLibraryCounts,
+  QUERY_FRESHNESS,
+} from "@/lib/queries";
+import { afterPaint, perfMark, perfMeasure } from "@/lib/perf";
 import { toast } from "sonner";
 import {
   Sparkles,
@@ -29,6 +37,18 @@ const generateSearch = z.object({
 });
 
 export const Route = createFileRoute("/_authenticated/library")({
+  loader: async ({ context }) => {
+    await Promise.all([
+      context.queryClient.ensureQueryData({
+        queryKey: ["cards", "list"],
+        queryFn: fetchLibraryCards,
+      }),
+      context.queryClient.ensureQueryData({
+        queryKey: ["cards", "library-counts"],
+        queryFn: fetchLibraryCounts,
+      }),
+    ]);
+  },
   component: GeneratePage,
   validateSearch: (s) => generateSearch.parse(s),
 });
@@ -50,28 +70,55 @@ function GeneratePage() {
   const [filter, setFilter] = useState<"all" | "queued" | "exported">("all");
   const [sort, setSort] = useState<SortMode>("recent");
   const [openGroups, setOpenGroups] = useState<Set<string>>(new Set());
+  const [layoutTick, setLayoutTick] = useState(0);
+  const libraryPerfDone = useRef(false);
 
   useEffect(() => {
     inputRef.current?.focus();
+    perfMark("library:mount");
   }, []);
 
   useEffect(() => {
-    const timer = setTimeout(() => setDebouncedQ(q), 300);
+    const timer = setTimeout(() => setDebouncedQ(q), 250);
     return () => clearTimeout(timer);
   }, [q]);
 
+  // Keep other sections' virtualizers aligned when the viewport width changes.
+  useEffect(() => {
+    let raf = 0;
+    const onResize = () => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => setLayoutTick((t) => t + 1));
+    };
+    window.addEventListener("resize", onResize);
+    return () => {
+      window.removeEventListener("resize", onResize);
+      cancelAnimationFrame(raf);
+    };
+  }, []);
+
   const history = useQuery({
     queryKey: ["cards", "list"],
-    queryFn: async () => {
-      const { data, error } = await supabase
-        .from("cards")
-        .select("*")
-        .order("created_at", { ascending: false })
-        .limit(100);
-      if (error) throw error;
-      return data as CardRow[];
-    },
+    queryFn: fetchLibraryCards,
+    staleTime: QUERY_FRESHNESS.libraryList,
+    placeholderData: keepPreviousData,
   });
+
+  const counts = useQuery({
+    queryKey: ["cards", "library-counts"],
+    queryFn: fetchLibraryCounts,
+    staleTime: QUERY_FRESHNESS.default,
+    placeholderData: keepPreviousData,
+  });
+
+  // Dev-only perf: time from Library mount until the first virtualized rows paint.
+  useEffect(() => {
+    if (!history.data || libraryPerfDone.current) return;
+    libraryPerfDone.current = true;
+    return afterPaint(() => {
+      perfMeasure("library:first-interactive", "library:mount", `${history.data.length} cards`);
+    });
+  }, [history.data]);
 
   const gen = useMutation({
     mutationFn: async () => (await genFn({ data: { word: word.trim() } })) as CardRow,
@@ -106,9 +153,10 @@ function GeneratePage() {
   }
 
   async function clearAllCards() {
+    const total = counts.data?.total ?? history.data?.length ?? 0;
     const ok = await confirmDialog({
       title: "Delete all your cards?",
-      description: `${history.data?.length ?? 0} cards and their lessons will be permanently deleted. This cannot be undone.`,
+      description: `${total} cards and their lessons will be permanently deleted. This cannot be undone.`,
       confirmLabel: "Delete everything",
     });
     if (!ok) return;
@@ -129,9 +177,11 @@ function GeneratePage() {
     });
   }
 
-  const queuedCount = (history.data ?? []).filter((c) => !c.exported).length;
-  const reviewCount = (history.data ?? []).filter((c) => c.needs_review).length;
-  const exportedCount = (history.data ?? []).filter((c) => c.exported).length;
+  const listData = history.data ?? [];
+  const totalCount = counts.data?.total ?? listData.length;
+  const queuedCount = counts.data?.queued ?? listData.filter((c) => !c.exported).length;
+  const reviewCount = counts.data?.review ?? listData.filter((c) => c.needs_review).length;
+  const exportedCount = counts.data?.exported ?? listData.filter((c) => c.exported).length;
 
   const filtered = useMemo(() => {
     const list = history.data ?? [];
@@ -153,26 +203,36 @@ function GeneratePage() {
     return result;
   }, [history.data, debouncedQ, filter, sort, reviewOnly]);
 
-  function exportFiltered() {
+  async function exportFiltered() {
     if (filtered.length === 0) return toast.info("No cards to export");
-    downloadTsv(
-      filtered.map((c) => ({
-        word: c.word,
-        ipa: c.ipa ?? "",
-        pos: c.pos ?? "",
-        level: c.level ?? "",
-        definition: c.definition ?? "",
-        french: c.french ?? "",
-        grammar: c.grammar ?? "",
-        examples: c.examples ?? "",
-        cloze: c.cloze ?? "",
-        speaking_q1: "",
-        speaking_a1: "",
-        speaking_q2: "",
-        speaking_a2: "",
-      })),
-    );
-    toast.success(`${filtered.length} card(s) exported`);
+    try {
+      // The list holds light rows; fetch the full 13-field rows for export only.
+      const fullById = await fetchCardsByIds(filtered.map((c) => c.id));
+      const rows = filtered
+        .map((c) => fullById.get(c.id))
+        .filter((c): c is CardRow => !!c);
+      if (rows.length === 0) return toast.info("No cards to export");
+      downloadTsv(
+        rows.map((c) => ({
+          word: c.word,
+          ipa: c.ipa ?? "",
+          pos: c.pos ?? "",
+          level: c.level ?? "",
+          definition: c.definition ?? "",
+          french: c.french ?? "",
+          grammar: c.grammar ?? "",
+          examples: c.examples ?? "",
+          cloze: c.cloze ?? "",
+          speaking_q1: c.speaking_q1 ?? "",
+          speaking_a1: c.speaking_a1 ?? "",
+          speaking_q2: c.speaking_q2 ?? "",
+          speaking_a2: c.speaking_a2 ?? "",
+        })),
+      );
+      toast.success(`${rows.length} card(s) exported`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Export failed");
+    }
   }
 
   // Group by level so the library reads as folders of dossiers instead of one long scroll.
@@ -199,6 +259,7 @@ function GeneratePage() {
       else next.add(key);
       return next;
     });
+    setLayoutTick((t) => t + 1);
   }
 
   const allGroupKeys = groups?.map((g) => g.key) ?? [];
@@ -206,6 +267,7 @@ function GeneratePage() {
 
   function toggleAllGroups() {
     setOpenGroups(allOpen ? new Set() : new Set(allGroupKeys));
+    setLayoutTick((t) => t + 1);
   }
 
 
@@ -301,11 +363,25 @@ function GeneratePage() {
 
       {/* Library */}
       <section>
+        {history.isError && (
+          <div className="glass-panel p-4 mb-4 border-l-4 border-l-amber-500 bg-black/40 space-y-2">
+            <p className="text-sm text-amber-200">
+              Could not load your library:{" "}
+              {history.error instanceof Error ? history.error.message : "unknown error"}
+            </p>
+            <button
+              onClick={() => history.refetch()}
+              className="text-xs underline text-amber-200 hover:text-white"
+            >
+              Try again
+            </button>
+          </div>
+        )}
         <div className="flex items-end justify-between gap-3 flex-wrap mb-4">
           <div>
             <p className="label-mono text-[color:var(--color-gold)]">Library</p>
             <h2 className="text-xl font-bold mt-1">
-              {filtered.length} / {history.data?.length ?? 0} cards
+              {filtered.length} / {totalCount} cards
               {queuedCount > 0 && (
                 <span className="ml-2 text-sm font-normal text-[color:var(--color-gold)]">
                   · {queuedCount} queued
@@ -320,7 +396,7 @@ function GeneratePage() {
             >
               <Download size={14} /> Export selection
             </button>
-            {(history.data?.length ?? 0) > 0 && (
+            {totalCount > 0 && (
               <button
                 onClick={clearAllCards}
                 className="flex items-center gap-1.5 text-xs text-muted-foreground hover:text-red-400 transition px-3 py-2 rounded-md hover:bg-red-500/5"
@@ -331,7 +407,7 @@ function GeneratePage() {
           </div>
         </div>
 
-        {(history.data?.length ?? 0) > 0 && (
+        {totalCount > 0 && (
           <div className="sticky top-0 z-10 -mx-1 px-1 py-2 mb-4 bg-[color:var(--background)]/80 backdrop-blur-md space-y-3">
             <div className="flex items-center gap-2 flex-wrap">
               <div className="relative flex-1 min-w-[200px]">
@@ -340,6 +416,7 @@ function GeneratePage() {
                   className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground"
                 />
                 <input
+                  id="library-search"
                   value={q}
                   onChange={(e) => setQ(e.target.value)}
                   placeholder="Search word, definition, French…"
@@ -359,7 +436,7 @@ function GeneratePage() {
               <div className="flex gap-1 glass-panel-soft p-1 rounded-lg">
                 {(
                   [
-                    ["all", "All", history.data?.length ?? 0],
+                    ["all", "All", totalCount],
                     ["queued", "Queued", queuedCount],
                     ["exported", "Exported", exportedCount],
                   ] as const
@@ -460,18 +537,14 @@ function GeneratePage() {
               </>
             ) : (
               <p className="text-sm text-muted-foreground">
-                {(history.data?.length ?? 0) === 0
+                {listData.length === 0
                   ? "No cards yet — generate your first one above."
                   : "No cards match this filter."}
               </p>
             )}
           </div>
         ) : isSearching || !groups ? (
-          <div className="grid md:grid-cols-2 xl:grid-cols-3 gap-4 auto-rows-fr">
-            {filtered.map((c) => (
-              <VocabCard key={c.id} card={c} compact onDelete={() => deleteCard(c.id)} />
-            ))}
-          </div>
+          <VirtualCardGrid cards={filtered} onDelete={deleteCard} layoutTick={layoutTick} />
         ) : (
           <div className="space-y-2.5">
             {groups.map(({ key, cards }) => {
@@ -505,10 +578,12 @@ function GeneratePage() {
                   </button>
 
                   {isOpen && (
-                    <div className="px-4 pb-4 pt-1 grid md:grid-cols-2 xl:grid-cols-3 gap-4 auto-rows-fr animate-in fade-in slide-in-from-top-1 duration-200">
-                      {cards.map((c) => (
-                        <VocabCard key={c.id} card={c} compact onDelete={() => deleteCard(c.id)} />
-                      ))}
+                    <div className="px-4 pb-4 pt-1 animate-in fade-in slide-in-from-top-1 duration-200">
+                      <VirtualCardGrid
+                        cards={cards}
+                        onDelete={deleteCard}
+                        layoutTick={layoutTick}
+                      />
                     </div>
                   )}
                 </div>
@@ -525,7 +600,7 @@ function CardSkeleton({ compact = false }: { compact?: boolean }) {
   return (
     <div
       className={`glass-panel p-6 space-y-4 animate-pulse relative overflow-hidden ${
-        compact ? "h-[180px]" : ""
+        compact ? "h-[540px]" : ""
       }`}
     >
       <div className="absolute -top-10 -right-10 w-32 h-32 bg-[color:var(--color-crimson)]/10 rounded-full blur-2xl pointer-events-none" />

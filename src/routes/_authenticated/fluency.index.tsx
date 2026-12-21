@@ -1,5 +1,5 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { supabase } from "@/integrations/supabase/client";
@@ -25,8 +25,13 @@ import {
   type LearnerWeakPoint,
 } from "@/integrations/supabase/learner-profile.types";
 import { WeakPointsPanel } from "@/components/fluency/WeakPointsPanel";
-import { PitchContourChart } from "@/components/fluency/PitchContourChart";
+const PitchContourChart = lazy(() =>
+  import("@/components/fluency/PitchContourChart").then((m) => ({
+    default: m.PitchContourChart,
+  })),
+);
 import { getSpeechRecognitionCtor, type SpeechRecognitionLike } from "@/lib/speech";
+import { computeDayStreak } from "@/lib/day-key";
 import { z } from "zod";
 import {
   Mic,
@@ -1715,7 +1720,9 @@ function SessionRunner({
             {result.url ? (
               <>
                 <audio src={result.url} controls className="w-full" />
-                <PitchContourChart blob={result.blob ?? null} />
+                <Suspense fallback={<div className="glass-panel p-4 mt-3 text-xs text-muted-foreground">Loading pitch chart…</div>}>
+                  <PitchContourChart blob={result.blob ?? null} />
+                </Suspense>
               </>
             ) : (
               <p className="text-xs text-muted-foreground italic">Text-based dialogue completed without audio stream.</p>
@@ -2255,20 +2262,7 @@ function useFluencyStreak() {
         .order("completed_at", { ascending: false })
         .limit(365);
       if (!data || data.length === 0) return 0;
-      const days = new Set(
-        data.map((r) => new Date(r.completed_at as string).toISOString().slice(0, 10)),
-      );
-      let streak = 0;
-      const cursor = new Date();
-      if (!days.has(cursor.toISOString().slice(0, 10))) {
-        cursor.setDate(cursor.getDate() - 1);
-        if (!days.has(cursor.toISOString().slice(0, 10))) return 0;
-      }
-      while (days.has(cursor.toISOString().slice(0, 10))) {
-        streak++;
-        cursor.setDate(cursor.getDate() - 1);
-      }
-      return streak;
+      return computeDayStreak(data.map((r) => r.completed_at as string | null));
     },
     staleTime: 60_000,
   });

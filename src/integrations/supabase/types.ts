@@ -72,6 +72,9 @@ export type Database = {
           needs_review: boolean
           pos: string | null
           repetitions: number
+          source_context: string | null
+          source_ref: string | null
+          source_type: string | null
           speaking_a1: string | null
           speaking_a2: string | null
           speaking_q1: string | null
@@ -107,6 +110,9 @@ export type Database = {
           needs_review?: boolean
           pos?: string | null
           repetitions?: number
+          source_context?: string | null
+          source_ref?: string | null
+          source_type?: string | null
           speaking_a1?: string | null
           speaking_a2?: string | null
           speaking_q1?: string | null
@@ -141,6 +147,9 @@ export type Database = {
           needs_review?: boolean
           pos?: string | null
           repetitions?: number
+          source_context?: string | null
+          source_ref?: string | null
+          source_type?: string | null
           speaking_a1?: string | null
           speaking_a2?: string | null
           speaking_q1?: string | null

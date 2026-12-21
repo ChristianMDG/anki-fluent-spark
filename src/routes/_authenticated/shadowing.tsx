@@ -176,13 +176,23 @@ function ShadowingPage() {
   const videos = useQuery({
     queryKey: ["shadowing_videos", "list"],
     queryFn: async () => {
-      const { data, error } = await supabase
-        .from("shadowing_videos")
-        .select("*")
-        .order("created_at", { ascending: false })
-        .limit(12);
-      if (error) throw error;
-      return data as VideoRow[];
+      // Load the whole history: a fixed cap made older videos disappear from
+      // both the grid and the "History (n)" drawer.
+      const PAGE_SIZE = 200;
+      const rows: VideoRow[] = [];
+      for (let from = 0; ; from += PAGE_SIZE) {
+        const { data, error } = await supabase
+          .from("shadowing_videos")
+          .select("*")
+          .order("created_at", { ascending: false })
+          .order("id", { ascending: true })
+          .range(from, from + PAGE_SIZE - 1);
+        if (error) throw error;
+        const page = (data ?? []) as VideoRow[];
+        rows.push(...page);
+        if (page.length < PAGE_SIZE) break;
+      }
+      return rows;
     },
   });
 

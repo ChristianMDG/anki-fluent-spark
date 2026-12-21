@@ -301,16 +301,19 @@ function GrammarPage() {
       (old ?? []).filter((p) => p.id !== id),
     );
     try {
-      await (supabase as unknown as {
-        from: (t: string) => {
-          update: (vals: Record<string, unknown>) => {
-            eq: (col: string, val: string) => Promise<{ error: unknown }>;
+      const { error } = await (
+        supabase as unknown as {
+          from: (t: string) => {
+            update: (vals: Record<string, unknown>) => {
+              eq: (col: string, val: string) => Promise<{ error: unknown }>;
+            };
           };
-        };
-      })
+        }
+      )
         .from("grammar_error_patterns")
         .update({ resolved: true })
         .eq("id", id);
+      if (error) throw error;
       toast.success("Marked error pattern as resolved!");
     } catch {
       qc.invalidateQueries({ queryKey: ["grammar-error-patterns"] });
@@ -848,7 +851,7 @@ function FillInBlankExercise({
   const [submitted, setSubmitted] = useState(false);
   const [isCorrect, setIsCorrect] = useState(false);
 
-  const clozeItems = useMemo(() => parseClozeItems(card.cloze, card.word), [card.cloze, card.word]);
+  const clozeItems = useMemo(() => parseClozeItems(card.cloze ?? null, card.word), [card.cloze, card.word]);
   const activeItem = clozeItems[0];
 
   function handleSubmit(e: React.FormEvent) {

@@ -42,7 +42,15 @@ export function FullLessonModal({ cardId, word, ipa, level, initialNeedsReview, 
     if (needsReview) return;
     setNeedsReview(true);
     onReviewChange?.(true);
-    await supabase.from("cards").update({ needs_review: true }).eq("id", cardId);
+    const { error } = await supabase
+      .from("cards")
+      .update({ needs_review: true })
+      .eq("id", cardId);
+    if (error) {
+      setNeedsReview(false);
+      onReviewChange?.(false);
+      return toast.error(error.message);
+    }
     qc.invalidateQueries({ queryKey: ["cards"] });
     qc.invalidateQueries({ queryKey: ["stats"] });
   }
@@ -54,7 +62,11 @@ export function FullLessonModal({ cardId, word, ipa, level, initialNeedsReview, 
       .from("cards")
       .update({ needs_review: false })
       .eq("id", cardId);
-    if (error) return toast.error(error.message);
+    if (error) {
+      setNeedsReview(true);
+      onReviewChange?.(true);
+      return toast.error(error.message);
+    }
     qc.invalidateQueries({ queryKey: ["cards"] });
     qc.invalidateQueries({ queryKey: ["stats"] });
     toast.success("Marked as reviewed");

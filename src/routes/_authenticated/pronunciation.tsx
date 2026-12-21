@@ -1,11 +1,15 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient, useMutation } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { supabase } from "@/integrations/supabase/client";
 import type { PronunciationChallenge } from "@/lib/pronunciation-challenges";
 import { getSpeechRecognitionCtor, type SpeechRecognitionLike } from "@/lib/speech";
-import { PitchContourChart } from "@/components/fluency/PitchContourChart";
+const PitchContourChart = lazy(() =>
+  import("@/components/fluency/PitchContourChart").then((m) => ({
+    default: m.PitchContourChart,
+  })),
+);
 import { analyzePronunciationChallenge, generateVocabCard } from "@/lib/vocab.functions";
 import {
   Volume2,
@@ -752,7 +756,9 @@ function PronunciationSession({ challenges, onComplete, onExit }: SessionProps) 
       {/* Pitch Contour Chart */}
       {audioBlob && (
         <div className="animate-in fade-in duration-300">
-          <PitchContourChart blob={audioBlob} />
+          <Suspense fallback={<div className="glass-panel p-4 mt-3 text-xs text-muted-foreground">Loading pitch chart…</div>}>
+            <PitchContourChart blob={audioBlob} />
+          </Suspense>
         </div>
       )}
 

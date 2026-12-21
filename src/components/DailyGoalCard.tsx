@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
 import { Target, Pencil, Check } from "lucide-react";
+import { QUERY_FRESHNESS } from "@/lib/queries";
 
 function today(): string {
   const d = new Date();
@@ -44,6 +45,8 @@ export function DailyGoalCard() {
         .lte("created_at", endLocal.toISOString());
       return count ?? 0;
     },
+    // Override the 30s default: today's count is live during generation.
+    staleTime: QUERY_FRESHNESS.dailyGoal,
     refetchOnWindowFocus: true,
   });
 
