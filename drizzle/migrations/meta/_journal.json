@@ -43,6 +43,13 @@
       "when": 1797405482178,
       "tag": "0005_cards_provenance_and_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1797405482179,
+      "tag": "0006_vocabulary_recommendations_and_feedback",
+      "breakpoints": true
     }
   ]
 }

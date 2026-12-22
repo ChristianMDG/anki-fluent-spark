@@ -429,6 +429,8 @@ export type Database = {
           created_at: string
           current_level: Database["public"]["Enums"]["cefr_level"]
           id: string
+          interests: string[]
+          learning_goals: string[]
           level_updated_at: string
           updated_at: string
           user_id: string
@@ -438,6 +440,8 @@ export type Database = {
           created_at?: string
           current_level?: Database["public"]["Enums"]["cefr_level"]
           id?: string
+          interests?: string[]
+          learning_goals?: string[]
           level_updated_at?: string
           updated_at?: string
           user_id: string
@@ -446,6 +450,8 @@ export type Database = {
           created_at?: string
           current_level?: Database["public"]["Enums"]["cefr_level"]
           id?: string
+          interests?: string[]
+          learning_goals?: string[]
           level_updated_at?: string
           updated_at?: string
           user_id?: string
@@ -726,6 +732,199 @@ export type Database = {
           user_id?: string
           watch_duration_seconds?: number
           youtube_id?: string | null
+        }
+        Relationships: []
+      }
+      review_logs: {
+        Row: {
+          card_id: string
+          difficulty_after: number | null
+          duration_ms: number | null
+          evidence_type: string
+          grade: string
+          id: string
+          is_new_card: boolean
+          previous_state: string | null
+          reviewed_at: string
+          stability_after: number | null
+          state_after: string | null
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          card_id: string
+          difficulty_after?: number | null
+          duration_ms?: number | null
+          evidence_type?: string
+          grade: string
+          id?: string
+          is_new_card?: boolean
+          previous_state?: string | null
+          reviewed_at?: string
+          stability_after?: number | null
+          state_after?: string | null
+          user_id: string
+        }
+        Update: {
+          card_id?: string
+          difficulty_after?: number | null
+          duration_ms?: number | null
+          evidence_type?: string
+          grade?: string
+          id?: string
+          is_new_card?: boolean
+          previous_state?: string | null
+          reviewed_at?: string
+          stability_after?: number | null
+          state_after?: string | null
+          user_id?: string
+        }
+        Relationships: []
+      }
+      vocabulary_recommendation_events: {
+        Row: {
+          created_at: string
+          event_type: string
+          id: string
+          recommendation_id: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          event_type: string
+          id?: string
+          recommendation_id: string
+          user_id: string
+        }
+        Update: {
+          created_at?: string
+          event_type?: string
+          id?: string
+          recommendation_id?: string
+          user_id?: string
+        }
+        Relationships: []
+      }
+      vocabulary_recommendations: {
+        Row: {
+          card_id: string | null
+          created_at: string
+          definition: string
+          example: string | null
+          example_translation: string | null
+          french: string | null
+          id: string
+          ipa: string | null
+          kind: string
+          learned_at: string | null
+          level: string | null
+          normalized_word: string
+          pos: string | null
+          rank: number
+          reason: string
+          related_words: string[]
+          saved_at: string | null
+          score: number
+          score_breakdown: Json
+          skipped_at: string | null
+          speaking_usefulness: number
+          status: string
+          tags: string[]
+          topics: string[]
+          updated_at: string
+          user_id: string
+          utility: number
+          word: string
+        }
+        ComputedFields: never
+        Insert: {
+          card_id?: string | null
+          created_at?: string
+          definition: string
+          example?: string | null
+          example_translation?: string | null
+          french?: string | null
+          id?: string
+          ipa?: string | null
+          kind?: string
+          learned_at?: string | null
+          level?: string | null
+          normalized_word: string
+          pos?: string | null
+          rank?: number
+          reason?: string
+          related_words?: string[]
+          saved_at?: string | null
+          score?: number
+          score_breakdown?: Json
+          skipped_at?: string | null
+          speaking_usefulness?: number
+          status?: string
+          tags?: string[]
+          topics?: string[]
+          updated_at?: string
+          user_id: string
+          utility?: number
+          word: string
+        }
+        Update: {
+          card_id?: string | null
+          created_at?: string
+          definition?: string
+          example?: string | null
+          example_translation?: string | null
+          french?: string | null
+          id?: string
+          ipa?: string | null
+          kind?: string
+          learned_at?: string | null
+          level?: string | null
+          normalized_word?: string
+          pos?: string | null
+          rank?: number
+          reason?: string
+          related_words?: string[]
+          saved_at?: string | null
+          score?: number
+          score_breakdown?: Json
+          skipped_at?: string | null
+          speaking_usefulness?: number
+          status?: string
+          tags?: string[]
+          topics?: string[]
+          updated_at?: string
+          user_id?: string
+          utility?: number
+          word?: string
+        }
+        Relationships: []
+      }
+      vocabulary_usage_events: {
+        Row: {
+          card_id: string
+          context: string | null
+          id: string
+          source: string
+          used_at: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          card_id: string
+          context?: string | null
+          id?: string
+          source?: string
+          used_at?: string
+          user_id: string
+        }
+        Update: {
+          card_id?: string
+          context?: string | null
+          id?: string
+          source?: string
+          used_at?: string
+          user_id?: string
         }
         Relationships: []
       }

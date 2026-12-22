@@ -5,6 +5,8 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tansta
 import { generateVocabCard } from "@/lib/vocab.functions";
 import { VocabCard, type CardRow } from "@/components/VocabCard";
 import { VirtualCardGrid } from "@/components/VirtualCardGrid";
+import { RecommendationsPanel } from "@/components/RecommendationsPanel";
+import { summarizeReviewWorkload } from "@/lib/review-session";
 import {
   deleteAllCards,
   deleteCardById,
@@ -238,6 +240,10 @@ function GeneratePage() {
 
   const listData = useMemo(() => history.data ?? [], [history.data]);
   const summary = useMemo(() => summarizeLibrary(listData), [listData]);
+  const overdueCount = useMemo(
+    () => summarizeReviewWorkload(listData, new Date()).overdue,
+    [listData],
+  );
   const totalCount = summary.total;
   // The composer preview keeps the full generated row (heavy lesson fields),
   // while the cached list row refreshes its lifecycle/export fields. Merge the
@@ -440,6 +446,13 @@ function GeneratePage() {
           </div>
         </section>
       )}
+
+      {/* New Words — explainable recommendations (nothing auto-added to reviews) */}
+      <RecommendationsPanel
+        dueCount={summary.due}
+        overdueCount={overdueCount}
+        onCardReady={(card) => setCurrentCard(card)}
+      />
 
       {/* Library */}
       <section>

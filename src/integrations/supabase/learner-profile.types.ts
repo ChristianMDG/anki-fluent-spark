@@ -15,6 +15,8 @@ export interface LearnerProfile {
   id: string;
   user_id: string;
   current_level: CefrLevel;
+  interests?: string[];
+  learning_goals?: string[];
   level_updated_at?: string;
   updated_at?: string;
   created_at: string;

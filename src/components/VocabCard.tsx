@@ -43,7 +43,8 @@ import { FullLessonModal } from "./FullLessonModal";
 import { EditCardDialog } from "./EditCardDialog";
 import { confirmDialog } from "@/components/ConfirmDialog";
 
-export type CardSourceType = "manual" | "shadowing" | "reading" | "pronunciation" | "grammar";
+export type CardSourceType =
+  "manual" | "shadowing" | "reading" | "pronunciation" | "grammar" | "recommendation";
 
 export interface CardRow {
   id: string;
@@ -87,11 +88,21 @@ interface VocabCardProps {
   compact?: boolean;
   layout?: "grid" | "sidebar";
   showFullDetails?: boolean;
+  /** Controlled flip state (used by Review to gate grading on active recall). */
+  flipped?: boolean;
+  onFlippedChange?: (flipped: boolean) => void;
   /** Called once the user has confirmed deletion; errors are reported by the caller. */
   onDelete?: (card: CardRow) => void | Promise<void>;
 }
 
-function VocabCardComponent({ card, compact = false, layout = "grid", onDelete }: VocabCardProps) {
+function VocabCardComponent({
+  card,
+  compact = false,
+  layout = "grid",
+  flipped: controlledFlipped,
+  onFlippedChange,
+  onDelete,
+}: VocabCardProps) {
   const [openLesson, setOpenLesson] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
   const [exported, setExported] = useState(card.exported);
@@ -99,7 +110,13 @@ function VocabCardComponent({ card, compact = false, layout = "grid", onDelete }
   // Front (word only, for recall practice) and flip to reveal the Back.
   // Non-compact cards (a focused single-card view) start already flipped,
   // matching the previous "always expanded" behavior in that context.
-  const [flipped, setFlipped] = useState(!compact);
+  const isFlipControlled = controlledFlipped !== undefined;
+  const [internalFlipped, setInternalFlipped] = useState(!compact);
+  const flipped = isFlipControlled ? controlledFlipped : internalFlipped;
+  function setFlipped(next: boolean) {
+    if (!isFlipControlled) setInternalFlipped(next);
+    onFlippedChange?.(next);
+  }
   const [needsReview, setNeedsReview] = useState(card.needs_review);
   const [overrides, setOverrides] = useState<Partial<CardRow>>({});
   const [deleting, setDeleting] = useState(false);
@@ -136,7 +153,10 @@ function VocabCardComponent({ card, compact = false, layout = "grid", onDelete }
     setOverrides({});
     setEditOpen(false);
     setOpenLesson(false);
-    setFlipped(!compact);
+    if (!isFlipControlled) setInternalFlipped(!compact);
+    // Only reset when the card identity or compact mode changes; controlled
+    // flip state belongs to the parent (Review) in that case.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [card.id, compact]);
 
   // Bulk actions (export all, review-mode flags, starting learning) update the

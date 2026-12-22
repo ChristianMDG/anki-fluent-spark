@@ -131,7 +131,7 @@ export const generateVocabCard = createServerFn({ method: "POST" })
           word: z.string().trim().min(1).max(200),
           level: z.string().max(10).optional(),
           sourceType: z
-            .enum(["manual", "shadowing", "reading", "pronunciation", "grammar"])
+            .enum(["manual", "shadowing", "reading", "pronunciation", "grammar", "recommendation"])
             .optional(),
           sourceRef: z.string().trim().max(300).optional(),
           sourceContext: z.string().trim().max(1000).optional(),

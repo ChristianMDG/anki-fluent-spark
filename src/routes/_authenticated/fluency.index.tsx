@@ -31,6 +31,8 @@ const PitchContourChart = lazy(() =>
   })),
 );
 import { getSpeechRecognitionCtor, type SpeechRecognitionLike } from "@/lib/speech";
+import { findUsedVocabularyWords } from "@/lib/recommendations";
+import { recordVocabularyActiveUse } from "@/lib/recommendations-data";
 import { computeDayStreak } from "@/lib/day-key";
 import { z } from "zod";
 import {
@@ -1578,6 +1580,23 @@ function SessionRunner({
 
       if (exercise.type === "free_talk" || exercise.type === "dialogue") {
         triggerSilentFeedback(exercise.prompt, result.dialogueTurns);
+      }
+
+      // Feedback loop: record vocabulary the learner actually produced in
+      // speaking (active-use evidence, separate from recognition/recall).
+      if (exercise.vocab?.length && result.dialogueTurns?.length) {
+        const transcript = result.dialogueTurns
+          .filter((turn) => turn.speaker === "learner")
+          .map((turn) => turn.text)
+          .join(" ");
+        const usedWords = findUsedVocabularyWords(exercise.vocab, transcript);
+        if (usedWords.length > 0) {
+          void recordVocabularyActiveUse(
+            usedWords,
+            `Fluency dialogue: ${exercise.prompt}`.slice(0, 400),
+            "fluency",
+          );
+        }
       }
 
       onComplete({ ...result, storagePath, recordingId, ratings });
