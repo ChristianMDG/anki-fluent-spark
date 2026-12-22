@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { CardRow } from "@/components/VocabCard";
 import { formatDelayLabel } from "./fsrs-scheduler";
 import { frenchHtmlToText, frenchTextToHtml } from "./parse-card";
+import type { MasteryAssessment, MasteryStage } from "./mastery";
 
 // ---------------------------------------------------------------------------
 // Constants & types
@@ -55,6 +56,10 @@ export const librarySearchSchema = z.object({
   sort: librarySortSchema.optional().catch(undefined),
   due: z.enum(["1"]).optional().catch(undefined),
   review: z.enum(["1"]).optional().catch(undefined),
+  stage: z
+    .enum(["new", "recognition", "comprehension", "recall", "production", "mastered"])
+    .optional()
+    .catch(undefined),
 });
 
 export type LibrarySearch = z.infer<typeof librarySearchSchema>;
@@ -117,6 +122,36 @@ export function getCardLifecycleStatus(card: CardRow): CardLifecycleStatus {
   return "learning";
 }
 
+/**
+ * Library status with the multi-signal mastery assessment applied.
+ *
+ * FSRS alone can no longer mark a word "Mastered" in Library: mastery needs
+ * recognition, comprehension, recall, production and spacing evidence. When no
+ * assessment is supplied (legacy callers/tests) we fall back to the FSRS
+ * lifecycle above.
+ */
+export function getCardLibraryStatus(
+  card: CardRow,
+  assessment?: MasteryAssessment | null,
+): CardLifecycleStatus {
+  if (!assessment) return getCardLifecycleStatus(card);
+  if (assessment.isMastered) return "mastered";
+  const base = getCardLifecycleStatus(card);
+  // Mastery evidence is a separate record: it does not start FSRS learning.
+  // An unstarted card stays New in Library so "Start learning" remains
+  // available, while its mastery path shows Recognition practice progress.
+  if (base === "mastered") return "review";
+  return base;
+}
+
+export function getCardLibraryStatusFromMap(
+  card: CardRow,
+  masteryByCardId?: ReadonlyMap<string, MasteryAssessment>,
+): CardLifecycleStatus {
+  if (!masteryByCardId) return getCardLifecycleStatus(card);
+  return getCardLibraryStatus(card, masteryByCardId.get(card.id));
+}
+
 export function isCardDue(card: CardRow, now: Date = new Date()): boolean {
   if (!isCardStarted(card) || !card.due_at) return false;
   const dueMs = new Date(card.due_at).getTime();
@@ -176,6 +211,10 @@ export interface LibraryQueryState {
   dueOnly?: boolean;
   /** Only cards manually flagged for review (e.g. from Grammar). */
   flaggedOnly?: boolean;
+  /** Explainable mastery assessment per card id (enables mastery-based views). */
+  masteryByCardId?: ReadonlyMap<string, MasteryAssessment>;
+  /** Only cards currently working at this mastery stage. */
+  stage?: MasteryStage;
   now?: Date;
 }
 
@@ -218,12 +257,18 @@ export function filterLibraryCards(cards: readonly CardRow[], state: LibraryQuer
   const now = state.now ?? new Date();
   const hasQuickFilter = Boolean(state.dueOnly || state.flaggedOnly);
 
-  if (!needle && !hasQuickFilter && view === "all" && filter === "all") {
+  if (!needle && !hasQuickFilter && !state.stage && view === "all" && filter === "all") {
     return [...cards];
   }
 
   return cards.filter((card) => {
-    if (!matchesLibraryView(getCardLifecycleStatus(card), view)) return false;
+    if (!matchesLibraryView(getCardLibraryStatusFromMap(card, state.masteryByCardId), view)) {
+      return false;
+    }
+    if (state.stage && state.masteryByCardId) {
+      const assessment = state.masteryByCardId.get(card.id);
+      if ((assessment?.stage ?? "new") !== state.stage) return false;
+    }
     if (filter === "queued" && card.exported) return false;
     if (filter === "exported" && !card.exported) return false;
     if (state.dueOnly && !isCardDue(card, now)) return false;
@@ -285,6 +330,7 @@ export interface LibrarySummary {
 export function summarizeLibrary(
   cards: readonly CardRow[],
   now: Date = new Date(),
+  masteryByCardId?: ReadonlyMap<string, MasteryAssessment>,
 ): LibrarySummary {
   const summary: LibrarySummary = {
     total: 0,
@@ -300,7 +346,7 @@ export function summarizeLibrary(
 
   for (const card of cards) {
     summary.total += 1;
-    summary[getCardLifecycleStatus(card)] += 1;
+    summary[getCardLibraryStatusFromMap(card, masteryByCardId)] += 1;
     if (isCardDue(card, now)) summary.due += 1;
     if (card.needs_review) summary.flagged += 1;
     if (card.exported) summary.exported += 1;

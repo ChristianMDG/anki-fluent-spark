@@ -15,6 +15,7 @@ import {
   Pencil,
   Play,
   Clock,
+  Sparkles,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -32,12 +33,14 @@ import {
   patchLibraryCardCache,
 } from "@/lib/card-cache";
 import {
-  getCardLifecycleStatus,
+  getCardLibraryStatus,
   getNextReviewLabel,
   isCardDue,
   startLearningPatch,
   type CardLifecycleStatus,
 } from "@/lib/library";
+import type { MasteryAssessment } from "@/lib/mastery";
+import { MasteryStageBadge, MasteryStepBar } from "./MasteryProgress";
 import { speakEnglish } from "@/lib/speech";
 import { FullLessonModal } from "./FullLessonModal";
 import { EditCardDialog } from "./EditCardDialog";
@@ -93,6 +96,10 @@ interface VocabCardProps {
   onFlippedChange?: (flipped: boolean) => void;
   /** Called once the user has confirmed deletion; errors are reported by the caller. */
   onDelete?: (card: CardRow) => void | Promise<void>;
+  /** Multi-signal mastery assessment (Library only; Review keeps FSRS labels). */
+  assessment?: MasteryAssessment | null;
+  /** Opens the Library mastery practice modal for this card. */
+  onPractice?: (card: CardRow) => void;
 }
 
 function VocabCardComponent({
@@ -102,6 +109,8 @@ function VocabCardComponent({
   flipped: controlledFlipped,
   onFlippedChange,
   onDelete,
+  assessment,
+  onPractice,
 }: VocabCardProps) {
   const [openLesson, setOpenLesson] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
@@ -144,7 +153,7 @@ function VocabCardComponent({
   const displayLevel = detailCard.level;
   const displayIpa = detailCard.ipa;
   const displayPos = detailCard.pos;
-  const lifecycleStatus = getCardLifecycleStatus(detailCard);
+  const lifecycleStatus = getCardLibraryStatus(detailCard, assessment ?? undefined);
   const nextReviewLabel = getNextReviewLabel(detailCard);
   const dueNow = isCardDue(detailCard);
 
@@ -369,6 +378,9 @@ function VocabCardComponent({
                   {displayIpa && <span className="font-mono">{displayIpa}</span>}
                   {displayPos && <span>· {displayPos}</span>}
                 </div>
+                {assessment && (
+                  <MasteryStepBar assessment={assessment} className="justify-center mt-2" />
+                )}
               </div>
 
               {lifecycleStatus !== "new" && (
@@ -414,6 +426,20 @@ function VocabCardComponent({
                     <Play size={12} />
                   )}
                   {startMutation.isPending ? "Starting…" : "Start learning"}
+                </button>
+              </div>
+            )}
+
+            {assessment && onPractice && (
+              <div className="relative z-[2] pt-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => onPractice(detailCard)}
+                  aria-label={`Practice mastery for ${displayWord}: ${assessment.nextAction.label}`}
+                  className="w-full rounded-lg border border-[color:var(--color-gold)]/40 bg-[color:var(--color-gold)]/10 hover:bg-[color:var(--color-gold)]/20 text-[color:var(--color-gold)] text-xs font-medium py-2 flex items-center justify-center gap-2 transition"
+                >
+                  <Sparkles size={12} />
+                  <span className="truncate">Practice · {assessment.nextAction.label}</span>
                 </button>
               </div>
             )}
@@ -508,6 +534,27 @@ function VocabCardComponent({
                   layout === "sidebar" ? "max-h-[440px]" : "flex-1"
                 } custom-scrollbar`}
               >
+                {assessment && (
+                  <section className="rounded-lg border border-white/10 bg-white/[0.03] p-2.5 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <MasteryStageBadge assessment={assessment} />
+                      <MasteryStepBar assessment={assessment} showLabel={false} />
+                    </div>
+                    <p className="text-[11px] text-muted-foreground leading-snug">
+                      Next: {assessment.nextAction.label}
+                    </p>
+                    {onPractice && (
+                      <button
+                        type="button"
+                        onClick={() => onPractice(detailCard)}
+                        className="w-full rounded-md border border-[color:var(--color-gold)]/40 bg-[color:var(--color-gold)]/10 hover:bg-[color:var(--color-gold)]/20 text-[color:var(--color-gold)] text-[11px] font-medium py-1.5 flex items-center justify-center gap-1.5 transition"
+                      >
+                        <Sparkles size={11} /> Practice {assessment.stageLabel.toLowerCase()}
+                      </button>
+                    )}
+                  </section>
+                )}
+
                 {detailCard.definition && (
                   <section className="pl-3 border-l-2 border-[color:var(--color-crimson)]/40 break-words">
                     <p className="label-mono mb-0.5 text-[9px] tracking-[0.15em] text-muted-foreground/60 select-none">

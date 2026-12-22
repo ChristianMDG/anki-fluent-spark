@@ -406,6 +406,57 @@ describe("Pacing and active-use detection", () => {
     assert.match(twenty.message, /4 overdue/);
   });
 
+  test("new-word budget respects recent accuracy, available time and words already in learning", () => {
+    const lowAccuracy = computeNewWordBudget({
+      dueReviewCount: 0,
+      recentReviewAccuracy: 0.25,
+      recentReviewCount: 4,
+    });
+    assert.equal(lowAccuracy.maxNew, 2);
+    assert.equal(lowAccuracy.backlogHigh, true);
+    assert.match(lowAccuracy.message, /Recent recall accuracy is low/i);
+
+    // Too few logs to judge accuracy: keep the normal allowance.
+    const sparseLogs = computeNewWordBudget({
+      dueReviewCount: 0,
+      recentReviewAccuracy: 0.1,
+      recentReviewCount: 2,
+    });
+    assert.equal(sparseLogs.maxNew, 10);
+
+    const shortSession = computeNewWordBudget({
+      dueReviewCount: 0,
+      availableMinutes: 10,
+    });
+    assert.equal(shortSession.maxNew, 5);
+    assert.match(shortSession.message, /10 min/i);
+
+    const withDueAndTime = computeNewWordBudget({
+      dueReviewCount: 2,
+      availableMinutes: 4,
+    });
+    // 2 due reviews ≈ 0.67 min, leaving 3.33 min → 1 new word at ~2 min each.
+    assert.equal(withDueAndTime.maxNew, 1);
+
+    const alreadyLearning = computeNewWordBudget({
+      dueReviewCount: 0,
+      availableMinutes: 20,
+      alreadyLearningNewCount: 3,
+    });
+    assert.equal(alreadyLearning.maxNew, 7);
+    assert.match(alreadyLearning.message, /already in learning/i);
+
+    const combined = computeNewWordBudget({
+      dueReviewCount: 0,
+      recentReviewAccuracy: 0.5,
+      recentReviewCount: 6,
+      availableMinutes: 30,
+      alreadyLearningNewCount: 2,
+    });
+    assert.equal(combined.maxNew, 0);
+    assert.match(combined.message, /finish those before adding new ones/i);
+  });
+
   test("detects vocabulary actually produced in a speaking transcript", () => {
     const transcript =
       "At the end of the day we had a meeting and I brought up the budget, then we took off.";

@@ -8,6 +8,7 @@ import {
   cardEditSchema,
   fieldErrorsFrom,
   filterLibraryCards,
+  getCardLibraryStatus,
   getCardLifecycleStatus,
   getNextReviewLabel,
   groupCardsByLevel,
@@ -23,6 +24,7 @@ import {
   toCardEditValues,
 } from "./library";
 import { frenchHtmlToText, parseCard } from "./parse-card";
+import { assessVocabularyMastery, buildVocabularyAssessments } from "./mastery";
 
 function card(overrides: Partial<CardRow> & { id: string; word: string }): CardRow {
   return {
@@ -490,5 +492,74 @@ describe("Card editing", () => {
       french: "",
     });
     assert.equal(badLevel.success, false);
+  });
+});
+
+describe("Mastery-aware Library status", () => {
+  const fsrsMastered = card({
+    id: "fm",
+    word: "mastered-by-fsrs",
+    fsrs_state: "review",
+    fsrs_stability: 40,
+    repetitions: 5,
+    due_at: "2026-02-01T00:00:00.000Z",
+  });
+  const fresh = card({ id: "fresh", word: "fresh" });
+
+  test("legacy callers keep FSRS-only lifecycle when no mastery map is supplied", () => {
+    assert.equal(getCardLibraryStatus(fsrsMastered), "mastered");
+    assert.equal(getCardLibraryStatus(fsrsMastered, undefined), "mastered");
+  });
+
+  test("multi-signal mastery prevents FSRS-only cards from showing as Mastered", () => {
+    const cards = [fsrsMastered, fresh];
+    const assessments = buildVocabularyAssessments(cards, {}, NOW);
+    const assessment = assessments.get(fsrsMastered.id) ?? null;
+    assert.ok(assessment);
+    assert.equal(assessment?.isMastered, false);
+    // It still has FSRS review state, so Library shows Review rather than Mastered.
+    assert.equal(getCardLibraryStatus(fsrsMastered, assessment), "review");
+
+    const summary = summarizeLibrary(cards, NOW, assessments);
+    assert.equal(summary.mastered, 0);
+    assert.equal(summary.review, 1);
+    assert.equal(summary.new, 1);
+
+    // An unstarted card that only has mastery evidence stays New in Library
+    // until the learner starts FSRS learning, so Start learning is still offered.
+    const unstartedRecognition = assessVocabularyMastery(card({ id: "u", word: "unstarted" }), {
+      practiceEvents: [
+        {
+          card_id: "u",
+          activity: "recognition",
+          outcome: "correct",
+          difficulty: 1,
+          created_at: NOW.toISOString(),
+        },
+      ],
+    });
+    assert.equal(unstartedRecognition.stage, "comprehension");
+    assert.equal(
+      getCardLibraryStatus(card({ id: "u", word: "unstarted" }), unstartedRecognition),
+      "new",
+    );
+
+    // The mastery-stage filter works from the assessment map.
+    assert.deepEqual(
+      filterLibraryCards(cards, {
+        masteryByCardId: assessments,
+        stage: "recognition",
+        now: NOW,
+      }).map((c) => c.id),
+      ["fm"],
+    );
+    assert.deepEqual(
+      filterLibraryCards(cards, {
+        masteryByCardId: assessments,
+        view: "mastered",
+        now: NOW,
+      }).map((c) => c.id),
+      [],
+    );
   });
 });

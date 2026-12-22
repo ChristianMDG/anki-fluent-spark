@@ -14,6 +14,7 @@ import {
   Sparkles,
   Volume2,
   X,
+  Clock3,
 } from "lucide-react";
 import { toast } from "sonner";
 import type { CardRow } from "@/components/VocabCard";
@@ -39,8 +40,28 @@ interface RecommendationsPanelProps {
   /** Started cards currently due (drives new-word pacing). */
   dueCount: number;
   overdueCount: number;
+  /** Recent recall accuracy from review history, when enough logs exist. */
+  recentReviewAccuracy?: number | null;
+  recentReviewCount?: number;
+  /** Started words still in active learning, counted against today's workload. */
+  alreadyLearningNewCount?: number;
   /** Called when a recommendation is turned into a ready library card. */
   onCardReady?: (card: CardRow) => void;
+}
+
+const AVAILABLE_MINUTE_OPTIONS = [10, 20, 30, 45, 60, 90] as const;
+const AVAILABLE_MINUTES_STORAGE_KEY = "fluent-spark:available-minutes";
+
+function readStoredAvailableMinutes(): number {
+  if (typeof window === "undefined") return 20;
+  try {
+    const raw = window.localStorage.getItem(AVAILABLE_MINUTES_STORAGE_KEY);
+    const parsed = raw ? Number(raw) : 20;
+    if (Number.isFinite(parsed) && parsed >= 0 && parsed <= 240) return Math.round(parsed);
+  } catch {
+    // Storage can be unavailable in privacy modes; keep the default.
+  }
+  return 20;
 }
 
 const KIND_LABELS: Record<string, string> = {
@@ -79,6 +100,9 @@ function formatCreatedAt(iso: string | null | undefined): string {
 export function RecommendationsPanel({
   dueCount,
   overdueCount,
+  recentReviewAccuracy = null,
+  recentReviewCount = 0,
+  alreadyLearningNewCount = 0,
   onCardReady,
 }: RecommendationsPanelProps) {
   const qc = useQueryClient();
@@ -89,6 +113,21 @@ export function RecommendationsPanel({
   const [interestsText, setInterestsText] = useState("");
   const [goalsText, setGoalsText] = useState("");
   const prefsHydrated = useRef(false);
+  const [availableMinutes, setAvailableMinutes] = useState<number>(20);
+
+  useEffect(() => {
+    setAvailableMinutes(readStoredAvailableMinutes());
+  }, []);
+
+  function updateAvailableMinutes(next: number) {
+    if (!Number.isFinite(next)) return;
+    setAvailableMinutes(next);
+    try {
+      window.localStorage.setItem(AVAILABLE_MINUTES_STORAGE_KEY, String(next));
+    } catch {
+      // Best-effort preference only.
+    }
+  }
 
   const recQuery = useQuery({
     queryKey: ["recommendations"],
@@ -219,8 +258,23 @@ export function RecommendationsPanel({
   });
 
   const budget = useMemo(
-    () => computeNewWordBudget({ dueReviewCount: dueCount, overdueCount }),
-    [dueCount, overdueCount],
+    () =>
+      computeNewWordBudget({
+        dueReviewCount: dueCount,
+        overdueCount,
+        recentReviewAccuracy,
+        recentReviewCount,
+        availableMinutes,
+        alreadyLearningNewCount,
+      }),
+    [
+      dueCount,
+      overdueCount,
+      recentReviewAccuracy,
+      recentReviewCount,
+      availableMinutes,
+      alreadyLearningNewCount,
+    ],
   );
 
   const recommendations = useMemo(() => recQuery.data ?? [], [recQuery.data]);
@@ -265,7 +319,28 @@ export function RecommendationsPanel({
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+            <Clock3 size={13} aria-hidden="true" />
+            <span>Time today</span>
+            <select
+              aria-label="Study time available today in minutes"
+              value={availableMinutes}
+              onChange={(e) => {
+                const next = Number(e.target.value);
+                if (Number.isFinite(next)) updateAvailableMinutes(next);
+              }}
+              className="glass-panel-soft rounded-md px-2 py-1.5 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-[color:var(--color-crimson-glow)]"
+            >
+              {[...new Set([...AVAILABLE_MINUTE_OPTIONS, availableMinutes])]
+                .sort((a, b) => a - b)
+                .map((minutes) => (
+                  <option key={minutes} value={minutes}>
+                    {minutes} min
+                  </option>
+                ))}
+            </select>
+          </label>
           <button
             type="button"
             onClick={() => setShowPrefs((open) => !open)}

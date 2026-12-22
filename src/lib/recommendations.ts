@@ -683,39 +683,120 @@ export interface NewWordBudget {
   message: string;
 }
 
+/** Workload planning estimates shown to the learner (never used to alter FSRS). */
+export const WORKLOAD_REVIEW_SECONDS = 20;
+export const WORKLOAD_NEW_WORD_MINUTES = 2;
+export const WORKLOAD_DEFAULT_AVAILABLE_MINUTES = 20;
+export const WORKLOAD_LOW_ACCURACY_THRESHOLD = 0.7;
+export const WORKLOAD_LOW_ACCURACY_MIN_LOGS = 3;
+
 export function computeNewWordBudget(input: {
   dueReviewCount: number;
   overdueCount?: number;
+  /** Recent recall accuracy (0..1) from review history; null under 3 logs. */
+  recentReviewAccuracy?: number | null;
+  /** Number of recent recall logs behind the accuracy estimate. */
+  recentReviewCount?: number;
+  /** Study time available today in minutes (default 20). */
+  availableMinutes?: number;
+  /** New words already started and still in the learning phase. */
+  alreadyLearningNewCount?: number;
 }): NewWordBudget {
   const due = Math.max(0, Math.floor(input.dueReviewCount || 0));
   const overdue = Math.max(0, Math.floor(input.overdueCount ?? 0));
+  const alreadyLearning = Math.max(0, Math.floor(input.alreadyLearningNewCount ?? 0));
+  const available =
+    input.availableMinutes === undefined || !Number.isFinite(input.availableMinutes)
+      ? WORKLOAD_DEFAULT_AVAILABLE_MINUTES
+      : Math.max(0, input.availableMinutes);
+  const messages: string[] = [];
+  let maxNew: number;
+  let backlogHigh = false;
+
+  // 1. Due / overdue review backlog (existing pacing rule).
   if (due >= 20) {
-    return {
-      maxNew: 0,
-      backlogHigh: true,
-      message: `You have ${due} reviews due${
+    maxNew = 0;
+    backlogHigh = true;
+    messages.push(
+      `You have ${due} reviews due${
         overdue > 0 ? ` (${overdue} overdue)` : ""
       }. Clear your review backlog before adding new words.`,
-    };
+    );
+  } else if (due >= 10) {
+    maxNew = 2;
+    backlogHigh = true;
+    messages.push(`Review backlog is building (${due} due). Only 2 new words are shown for now.`);
+  } else if (due >= 5) {
+    maxNew = 4;
+    messages.push(`${due} reviews due — a smaller set of 4 new words is suggested.`);
+  } else {
+    maxNew = 10;
   }
-  if (due >= 10) {
-    return {
-      maxNew: 2,
-      backlogHigh: true,
-      message: `Review backlog is building (${due} due). Only 2 new words are shown for now.`,
-    };
+
+  // 2. Today's available time: subtract estimated due-review time, then budget
+  // the remaining minutes for new words. FSRS intervals are never touched.
+  const dueReviewMinutes = (due * WORKLOAD_REVIEW_SECONDS) / 60;
+  const remainingMinutes = Math.max(0, available - dueReviewMinutes);
+  const timeCap =
+    WORKLOAD_NEW_WORD_MINUTES > 0
+      ? Math.floor(remainingMinutes / WORKLOAD_NEW_WORD_MINUTES)
+      : maxNew;
+  if (timeCap < maxNew) {
+    maxNew = Math.max(0, timeCap);
+    messages.push(
+      `With about ${Math.round(available)} min available today (${due} due review${
+        due === 1 ? "" : "s"
+      } plus ~${WORKLOAD_NEW_WORD_MINUTES} min per new word), ${maxNew} new word${
+        maxNew === 1 ? "" : "s"
+      } fit${maxNew === 1 ? "s" : ""}.`,
+    );
   }
-  if (due >= 5) {
-    return {
-      maxNew: 4,
-      backlogHigh: false,
-      message: `${due} reviews due — a smaller set of 4 new words is suggested.`,
-    };
+
+  // 3. Recent recall accuracy: when recall is weak, protect the review queue.
+  const accuracy = input.recentReviewAccuracy;
+  const recentCount = Math.max(0, Math.floor(input.recentReviewCount ?? 0));
+  if (
+    accuracy !== null &&
+    accuracy !== undefined &&
+    Number.isFinite(accuracy) &&
+    recentCount >= WORKLOAD_LOW_ACCURACY_MIN_LOGS &&
+    accuracy < WORKLOAD_LOW_ACCURACY_THRESHOLD
+  ) {
+    const capped = Math.min(maxNew, 2);
+    if (capped < maxNew) {
+      maxNew = capped;
+      messages.push(
+        `Recent recall accuracy is low (${Math.round(accuracy * recentCount)} of ${recentCount} correct). Only ${maxNew} new word${
+          maxNew === 1 ? "" : "s"
+        } shown while you strengthen reviews.`,
+      );
+    } else if (maxNew > 0) {
+      messages.push(
+        `Recent recall accuracy is low (${Math.round(accuracy * recentCount)} of ${recentCount} correct) — keep new words light.`,
+      );
+    }
+    if (maxNew <= 2) backlogHigh = true;
   }
+
+  // 4. Already-learning new words count against the remaining workload.
+  if (alreadyLearning > 0 && maxNew > 0) {
+    const reduced = Math.max(0, maxNew - alreadyLearning);
+    if (reduced < maxNew) {
+      messages.push(
+        reduced === 0
+          ? `You already have ${alreadyLearning} word${alreadyLearning === 1 ? "" : "s"} in learning — finish those before adding new ones.`
+          : `${alreadyLearning} word${alreadyLearning === 1 ? "" : "s"} already in learning — showing ${reduced} new word${
+              reduced === 1 ? "" : "s"
+            } instead of ${maxNew}.`,
+      );
+      maxNew = reduced;
+    }
+  }
+
   return {
-    maxNew: 10,
-    backlogHigh: false,
-    message: "",
+    maxNew,
+    backlogHigh,
+    message: messages.join(" "),
   };
 }
 

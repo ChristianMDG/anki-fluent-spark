@@ -1,6 +1,7 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { VocabCard, type CardRow } from "@/components/VocabCard";
+import type { MasteryAssessment } from "@/lib/mastery";
 
 const ROW_HEIGHT = 540;
 const ROW_GAP = 16;
@@ -22,10 +23,14 @@ export function VirtualCardGrid({
   cards,
   onDelete,
   layoutTick = 0,
+  masteryByCardId,
+  onPractice,
 }: {
   cards: CardRow[];
   onDelete: (id: string) => void | Promise<void>;
   layoutTick?: number;
+  masteryByCardId?: ReadonlyMap<string, MasteryAssessment> | null;
+  onPractice?: (card: CardRow) => void;
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [columns, setColumns] = useState<number>(getColumns);
@@ -99,7 +104,13 @@ export function VirtualCardGrid({
           >
             {rowCards.map((card) => (
               <div key={card.id} className="h-full min-w-0">
-                <VocabCard card={card} compact onDelete={() => onDelete(card.id)} />
+                <VocabCard
+                  card={card}
+                  compact
+                  onDelete={() => onDelete(card.id)}
+                  assessment={masteryByCardId?.get(card.id) ?? null}
+                  onPractice={onPractice}
+                />
               </div>
             ))}
           </div>

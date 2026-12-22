@@ -781,6 +781,55 @@ export type Database = {
         }
         Relationships: []
       }
+      vocabulary_practice_events: {
+        Row: {
+          activity: string
+          card_id: string
+          created_at: string
+          difficulty: number
+          direction: string | null
+          duration_ms: number | null
+          evaluator: string
+          feedback: Json
+          id: string
+          outcome: string
+          prompt: string | null
+          response: string | null
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          activity: string
+          card_id: string
+          created_at?: string
+          difficulty?: number
+          direction?: string | null
+          duration_ms?: number | null
+          evaluator?: string
+          feedback?: Json
+          id?: string
+          outcome: string
+          prompt?: string | null
+          response?: string | null
+          user_id: string
+        }
+        Update: {
+          activity?: string
+          card_id?: string
+          created_at?: string
+          difficulty?: number
+          direction?: string | null
+          duration_ms?: number | null
+          evaluator?: string
+          feedback?: Json
+          id?: string
+          outcome?: string
+          prompt?: string | null
+          response?: string | null
+          user_id?: string
+        }
+        Relationships: []
+      }
       vocabulary_recommendation_events: {
         Row: {
           created_at: string

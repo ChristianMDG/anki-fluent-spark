@@ -6,6 +6,7 @@ import { generateVocabCard } from "@/lib/vocab.functions";
 import { VocabCard, type CardRow } from "@/components/VocabCard";
 import { VirtualCardGrid } from "@/components/VirtualCardGrid";
 import { RecommendationsPanel } from "@/components/RecommendationsPanel";
+import { VocabMasteryModal } from "@/components/VocabMasteryModal";
 import { summarizeReviewWorkload } from "@/lib/review-session";
 import {
   deleteAllCards,
@@ -26,7 +27,9 @@ import {
 } from "@/lib/card-cache";
 import {
   filterLibraryCards,
+  getCardLifecycleStatus,
   groupCardsByLevel,
+  isCardStarted,
   librarySearchSchema,
   sortLibraryCards,
   summarizeLibrary,
@@ -35,6 +38,20 @@ import {
   type LibrarySort,
   type LibraryView,
 } from "@/lib/library";
+import {
+  MASTERY_STAGE_LABELS,
+  assessVocabularyMastery,
+  buildVocabularyAssessments,
+  summarizeMasteryStages,
+  summarizeRecentRecallAccuracy,
+  type MasteryStage,
+} from "@/lib/mastery";
+import {
+  EMPTY_VOCABULARY_EVIDENCE,
+  VOCABULARY_EVIDENCE_FRESHNESS,
+  VOCABULARY_EVIDENCE_QUERY_KEY,
+  fetchVocabularyEvidence,
+} from "@/lib/mastery-data";
 import { afterPaint, perfMark, perfMeasure } from "@/lib/perf";
 import { toast } from "sonner";
 import {
@@ -81,6 +98,7 @@ function GeneratePage() {
   const sort: LibrarySort = search.sort ?? "recent";
   const dueOnly = search.due === "1";
   const flaggedOnly = search.review === "1";
+  const stageFilter = search.stage as MasteryStage | undefined;
   const urlQuery = search.q ?? "";
 
   const inputRef = useRef<HTMLInputElement>(null);
@@ -92,6 +110,7 @@ function GeneratePage() {
   const [exporting, setExporting] = useState(false);
   const [clearing, setClearing] = useState(false);
   const [layoutTick, setLayoutTick] = useState(0);
+  const [practiceCard, setPracticeCard] = useState<CardRow | null>(null);
   const libraryPerfDone = useRef(false);
 
   useEffect(() => {
@@ -142,6 +161,16 @@ function GeneratePage() {
     placeholderData: keepPreviousData,
   });
 
+  // Multi-signal mastery evidence. Kept separate from FSRS card rows and
+  // degrades to empty evidence before migration 0007 is applied.
+  const evidenceQuery = useQuery({
+    queryKey: VOCABULARY_EVIDENCE_QUERY_KEY,
+    queryFn: fetchVocabularyEvidence,
+    staleTime: VOCABULARY_EVIDENCE_FRESHNESS,
+    retry: false,
+  });
+  const evidence = evidenceQuery.data ?? EMPTY_VOCABULARY_EVIDENCE;
+
   // Dev-only perf: time from Library mount until the first virtualized rows paint.
   useEffect(() => {
     if (!history.data || libraryPerfDone.current) return;
@@ -182,6 +211,7 @@ function GeneratePage() {
       removeLibraryCardFromCache(qc, id);
       invalidateCardAggregates(qc);
       setCurrentCard((prev) => (prev?.id === id ? null : prev));
+      setPracticeCard((prev) => (prev?.id === id ? null : prev));
       toast.success("Card deleted");
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Could not delete the card.");
@@ -203,6 +233,7 @@ function GeneratePage() {
       clearLibraryCaches(qc);
       invalidateCardAggregates(qc);
       setCurrentCard(null);
+      setPracticeCard(null);
       setClosedGroups(new Set());
       setQ("");
       setDebouncedQ("");
@@ -239,9 +270,30 @@ function GeneratePage() {
   }
 
   const listData = useMemo(() => history.data ?? [], [history.data]);
-  const summary = useMemo(() => summarizeLibrary(listData), [listData]);
+  const masteryByCardId = useMemo(() => {
+    if (evidenceQuery.isPending) return null;
+    return buildVocabularyAssessments(listData, evidence);
+  }, [listData, evidence, evidenceQuery.isPending]);
+  const masteryStageCounts = useMemo(
+    () => (masteryByCardId ? summarizeMasteryStages(listData, masteryByCardId) : null),
+    [listData, masteryByCardId],
+  );
+  const summary = useMemo(
+    () => summarizeLibrary(listData, new Date(), masteryByCardId ?? undefined),
+    [listData, masteryByCardId],
+  );
   const overdueCount = useMemo(
     () => summarizeReviewWorkload(listData, new Date()).overdue,
+    [listData],
+  );
+  const recentRecallAccuracy = useMemo(
+    () => summarizeRecentRecallAccuracy(evidence.reviewLogs, new Date(), 14),
+    [evidence],
+  );
+  const alreadyLearningNewCount = useMemo(
+    () =>
+      listData.filter((card) => isCardStarted(card) && getCardLifecycleStatus(card) === "learning")
+        .length,
     [listData],
   );
   const totalCount = summary.total;
@@ -253,6 +305,18 @@ function GeneratePage() {
     const cached = listData.find((c) => c.id === currentCard.id);
     return cached ? { ...currentCard, ...cached } : currentCard;
   }, [currentCard, listData]);
+  const currentAssessment = useMemo(() => {
+    if (!liveCurrentCard) return null;
+    if (masteryByCardId?.has(liveCurrentCard.id)) {
+      return masteryByCardId.get(liveCurrentCard.id) ?? null;
+    }
+    if (!masteryByCardId) return null;
+    return assessVocabularyMastery(liveCurrentCard, evidence);
+  }, [liveCurrentCard, masteryByCardId, evidence]);
+  const practiceAssessment = useMemo(() => {
+    if (!practiceCard) return null;
+    return masteryByCardId?.get(practiceCard.id) ?? assessVocabularyMastery(practiceCard, evidence);
+  }, [practiceCard, masteryByCardId, evidence]);
 
   const viewTabs: { key: LibraryView; label: string; count: number }[] = [
     { key: "all", label: "All Words", count: summary.total },
@@ -270,10 +334,12 @@ function GeneratePage() {
           filter,
           dueOnly,
           flaggedOnly,
+          masteryByCardId: masteryByCardId ?? undefined,
+          stage: stageFilter,
         }),
         sort,
       ),
-    [listData, debouncedQ, view, filter, dueOnly, flaggedOnly, sort],
+    [listData, debouncedQ, view, filter, dueOnly, flaggedOnly, masteryByCardId, stageFilter, sort],
   );
 
   async function exportFiltered() {
@@ -322,9 +388,9 @@ function GeneratePage() {
   // to scan than level folders. Otherwise the library reads as collapsible CEFR folders.
   const isSearching = q.trim().length > 0 || debouncedQ.trim().length > 0;
   const groups = useMemo(() => {
-    if (isSearching || dueOnly || flaggedOnly) return null;
+    if (isSearching || dueOnly || flaggedOnly || stageFilter) return null;
     return groupCardsByLevel(filtered);
-  }, [filtered, isSearching, dueOnly, flaggedOnly]);
+  }, [filtered, isSearching, dueOnly, flaggedOnly, stageFilter]);
 
   function toggleGroup(key: string) {
     setClosedGroups((prev) => {
@@ -344,7 +410,8 @@ function GeneratePage() {
     setLayoutTick((t) => t + 1);
   }
 
-  const hasActiveFilters = !!debouncedQ.trim() || filter !== "all" || dueOnly || flaggedOnly;
+  const hasActiveFilters =
+    !!debouncedQ.trim() || filter !== "all" || dueOnly || flaggedOnly || !!stageFilter;
 
   return (
     <div className="max-w-5xl mx-auto space-y-8 animate-in fade-in slide-in-from-bottom-2 duration-300">
@@ -442,6 +509,8 @@ function GeneratePage() {
               card={liveCurrentCard}
               layout="sidebar"
               onDelete={(card) => deleteCard(card.id)}
+              assessment={currentAssessment}
+              onPractice={(card) => setPracticeCard(card)}
             />
           </div>
         </section>
@@ -451,6 +520,9 @@ function GeneratePage() {
       <RecommendationsPanel
         dueCount={summary.due}
         overdueCount={overdueCount}
+        recentReviewAccuracy={recentRecallAccuracy.accuracy}
+        recentReviewCount={recentRecallAccuracy.attempts}
+        alreadyLearningNewCount={alreadyLearningNewCount}
         onCardReady={(card) => setCurrentCard(card)}
       />
 
@@ -635,6 +707,38 @@ function GeneratePage() {
                   ))}
                 </div>
 
+                {masteryStageCounts && (
+                  <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                    <span className="label-mono text-[10px] text-muted-foreground">Path</span>
+                    <select
+                      aria-label="Filter by mastery stage"
+                      value={stageFilter ?? ""}
+                      onChange={(e) =>
+                        updateSearch({
+                          stage: (e.target.value || undefined) as MasteryStage | undefined,
+                        })
+                      }
+                      className="glass-panel-soft rounded-lg px-2 py-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-[color:var(--color-crimson-glow)]"
+                    >
+                      <option value="">All stages</option>
+                      {(
+                        [
+                          "new",
+                          "recognition",
+                          "comprehension",
+                          "recall",
+                          "production",
+                          "mastered",
+                        ] as const
+                      ).map((stage) => (
+                        <option key={stage} value={stage}>
+                          {MASTERY_STAGE_LABELS[stage]} ({masteryStageCounts[stage]})
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+
                 <div
                   role="group"
                   aria-label="Sort cards"
@@ -730,6 +834,14 @@ function GeneratePage() {
                   Use the <Flag size={11} className="inline" /> flag on any card to add it here.
                 </p>
               </>
+            ) : stageFilter ? (
+              <>
+                <p className="text-2xl">🧭</p>
+                <p className="text-sm font-medium text-white">No cards at this mastery stage</p>
+                <p className="text-xs text-muted-foreground">
+                  Pick another stage or clear the filter to see your full mastery path.
+                </p>
+              </>
             ) : (
               <p className="text-sm text-muted-foreground">
                 {listData.length === 0
@@ -738,8 +850,14 @@ function GeneratePage() {
               </p>
             )}
           </div>
-        ) : isSearching || !groups ? (
-          <VirtualCardGrid cards={filtered} onDelete={deleteCard} layoutTick={layoutTick} />
+        ) : isSearching || stageFilter || !groups ? (
+          <VirtualCardGrid
+            cards={filtered}
+            onDelete={deleteCard}
+            layoutTick={layoutTick}
+            masteryByCardId={masteryByCardId}
+            onPractice={(card) => setPracticeCard(card)}
+          />
         ) : (
           <div className="space-y-2.5">
             {groups.map(({ key, cards }) => {
@@ -780,6 +898,8 @@ function GeneratePage() {
                         cards={cards}
                         onDelete={deleteCard}
                         layoutTick={layoutTick}
+                        masteryByCardId={masteryByCardId}
+                        onPractice={(card) => setPracticeCard(card)}
                       />
                     </div>
                   )}
@@ -789,6 +909,16 @@ function GeneratePage() {
           </div>
         )}
       </section>
+
+      {practiceCard && practiceAssessment && (
+        <VocabMasteryModal
+          key={practiceCard.id}
+          card={practiceCard}
+          assessment={practiceAssessment}
+          pool={listData}
+          onClose={() => setPracticeCard(null)}
+        />
+      )}
     </div>
   );
 }
