@@ -6,8 +6,6 @@ import {
   Volume2,
   AlertTriangle,
   Fingerprint,
-  Bookmark,
-  BookmarkCheck,
   RotateCcw,
   Eye,
   Flag,
@@ -20,15 +18,9 @@ import {
 import { toast } from "sonner";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { grammarToHtml, examplesToHtml, clozeToHtml, safeBasicHtml } from "@/lib/parse-card";
-import {
-  fetchCardDetail,
-  setCardExported,
-  setCardNeedsReview,
-  startCardLearning,
-} from "@/lib/queries";
+import { fetchCardDetail, setCardNeedsReview, startCardLearning } from "@/lib/queries";
 import {
   invalidateCardAggregates,
-  invalidateExportBadges,
   invalidateReviewBadges,
   patchLibraryCardCache,
 } from "@/lib/card-cache";
@@ -65,7 +57,6 @@ export interface CardRow {
   speaking_a1?: string | null;
   speaking_q2?: string | null;
   speaking_a2?: string | null;
-  exported: boolean;
   needs_review: boolean;
   ease_factor?: number;
   interval_days?: number;
@@ -114,8 +105,7 @@ function VocabCardComponent({
 }: VocabCardProps) {
   const [openLesson, setOpenLesson] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
-  const [exported, setExported] = useState(card.exported);
-  // Anki-style front/back: compact cards (grid/library view) start on the
+  // Flashcard front/back: compact cards (grid/library view) start on the
   // Front (word only, for recall practice) and flip to reveal the Back.
   // Non-compact cards (a focused single-card view) start already flipped,
   // matching the previous "always expanded" behavior in that context.
@@ -168,35 +158,12 @@ function VocabCardComponent({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [card.id, compact]);
 
-  // Bulk actions (export all, review-mode flags, starting learning) update the
-  // row and patch/invalidate the caches. Keep the local optimistic state in
-  // sync with the refreshed row, otherwise the card keeps showing a stale flag.
-  useEffect(() => {
-    setExported(card.exported);
-  }, [card.exported]);
+  // Actions (review-mode flags, starting learning) update the row and
+  // patch/invalidate the caches. Keep the local optimistic state in sync with
+  // the refreshed row, otherwise the card keeps showing a stale flag.
   useEffect(() => {
     setNeedsReview(card.needs_review);
   }, [card.needs_review]);
-
-  const exportMutation = useMutation({
-    mutationFn: (next: boolean) => setCardExported(card.id, next),
-    onMutate: (next) => {
-      setExported(next);
-      patchLibraryCardCache(qc, card.id, { exported: next });
-      return { previous: !next };
-    },
-    onError: (err, _next, context) => {
-      if (context) {
-        setExported(context.previous);
-        patchLibraryCardCache(qc, card.id, { exported: context.previous });
-      }
-      toast.error(err instanceof Error ? err.message : "Could not update the export queue.");
-    },
-    onSuccess: (_data, next) => {
-      invalidateExportBadges(qc);
-      toast.success(next ? "Removed from export queue" : "Added to export queue");
-    },
-  });
 
   const reviewMutation = useMutation({
     mutationFn: (next: boolean) => setCardNeedsReview(card.id, next),
@@ -240,11 +207,6 @@ function VocabCardComponent({
       toast.success("Learning started — card added to your review queue");
     },
   });
-
-  function toggleExport() {
-    if (exportMutation.isPending) return;
-    exportMutation.mutate(!exported);
-  }
 
   function toggleNeedsReview() {
     if (reviewMutation.isPending) return;
@@ -701,26 +663,6 @@ function VocabCardComponent({
                     className="p-1.5 h-8 w-8 rounded-md flex items-center justify-center border border-white/5 text-muted-foreground hover:text-white hover:bg-white/5 transition"
                   >
                     <Pencil size={14} />
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={toggleExport}
-                    disabled={exportMutation.isPending}
-                    title={!exported ? "Remove from export queue" : "Add to export queue"}
-                    aria-label={
-                      !exported
-                        ? `Remove ${displayWord} from the export queue`
-                        : `Add ${displayWord} to the export queue`
-                    }
-                    aria-pressed={!exported}
-                    className={`p-1.5 h-8 w-8 rounded-md flex items-center justify-center border transition disabled:opacity-50 ${
-                      !exported
-                        ? "border-[color:var(--color-gold)]/40 text-[color:var(--color-gold)] bg-[color:var(--color-gold)]/10"
-                        : "border-white/5 text-muted-foreground hover:text-white hover:bg-white/5"
-                    }`}
-                  >
-                    {!exported ? <BookmarkCheck size={14} /> : <Bookmark size={14} />}
                   </button>
 
                   <button

@@ -26,10 +26,6 @@ export const LIBRARY_VIEW_LABELS: Record<LibraryView, string> = {
   mastered: "Mastered",
 };
 
-/** Export-queue filter kept alongside the learning lifecycle views. */
-export const LIBRARY_FILTERS = ["all", "queued", "exported"] as const;
-export type LibraryFilter = (typeof LIBRARY_FILTERS)[number];
-
 export const LIBRARY_SORTS = ["recent", "alpha"] as const;
 export type LibrarySort = (typeof LIBRARY_SORTS)[number];
 
@@ -52,14 +48,12 @@ export const MASTERED_MIN_REPETITIONS = 3;
 // Route search schema (validated, never throws on hand-edited URLs)
 // ---------------------------------------------------------------------------
 
-const libraryFilterSchema = z.enum(LIBRARY_FILTERS);
 const libraryViewSchema = z.enum(LIBRARY_VIEWS);
 const librarySortSchema = z.enum(LIBRARY_SORTS);
 
 export const librarySearchSchema = z.object({
   view: libraryViewSchema.optional().catch(undefined),
   q: z.string().trim().min(1).max(200).optional().catch(undefined),
-  filter: libraryFilterSchema.optional().catch(undefined),
   sort: librarySortSchema.optional().catch(undefined),
   due: z.enum(["1"]).optional().catch(undefined),
   review: z.enum(["1"]).optional().catch(undefined),
@@ -268,7 +262,6 @@ export interface LibraryQueryState {
   /** Raw search text (debounced by the caller). */
   query?: string;
   view?: LibraryView;
-  filter?: LibraryFilter;
   /** Only started cards whose FSRS due date has arrived. */
   dueOnly?: boolean;
   /** Only cards manually flagged for review (e.g. from Grammar). */
@@ -314,12 +307,11 @@ function cardSearchText(card: CardRow): string {
 
 export function filterLibraryCards(cards: readonly CardRow[], state: LibraryQueryState): CardRow[] {
   const view = state.view ?? "all";
-  const filter = state.filter ?? "all";
   const needle = normalizeSearch(state.query ?? "");
   const now = state.now ?? new Date();
   const hasQuickFilter = Boolean(state.dueOnly || state.flaggedOnly);
 
-  if (!needle && !hasQuickFilter && !state.stage && view === "all" && filter === "all") {
+  if (!needle && !hasQuickFilter && !state.stage && view === "all") {
     return [...cards];
   }
 
@@ -331,8 +323,6 @@ export function filterLibraryCards(cards: readonly CardRow[], state: LibraryQuer
       const assessment = state.masteryByCardId.get(card.id);
       if ((assessment?.stage ?? "new") !== state.stage) return false;
     }
-    if (filter === "queued" && card.exported) return false;
-    if (filter === "exported" && !card.exported) return false;
     if (state.dueOnly && !isCardDue(card, now)) return false;
     if (state.flaggedOnly && !card.needs_review) return false;
     if (needle && !cardSearchText(card).includes(needle)) return false;
@@ -384,8 +374,6 @@ export interface LibrarySummary {
   due: number;
   /** Cards manually flagged for review. */
   flagged: number;
-  queued: number;
-  exported: number;
 }
 
 /** Aggregated counts derived from the same lifecycle rules as the views. */
@@ -402,8 +390,6 @@ export function summarizeLibrary(
     mastered: 0,
     due: 0,
     flagged: 0,
-    queued: 0,
-    exported: 0,
   };
 
   for (const card of cards) {
@@ -411,8 +397,6 @@ export function summarizeLibrary(
     summary[getCardLibraryStatusFromMap(card, masteryByCardId)] += 1;
     if (isCardDue(card, now)) summary.due += 1;
     if (card.needs_review) summary.flagged += 1;
-    if (card.exported) summary.exported += 1;
-    else summary.queued += 1;
   }
 
   return summary;
@@ -451,7 +435,6 @@ export interface LibraryEmptyStateInput {
   summary: LibrarySummary;
   query?: string;
   view?: LibraryView;
-  filter?: LibraryFilter;
   dueOnly?: boolean;
   flaggedOnly?: boolean;
   stage?: MasteryStage | null;
@@ -470,8 +453,6 @@ function activeFilterLabels(
   if (includeDue && input.dueOnly) labels.push("Due now");
   if (includeFlagged && input.flaggedOnly) labels.push("Flagged");
   if (includeStage && input.stage) labels.push(`${MASTERY_STAGE_LABELS[input.stage]} stage`);
-  if (input.filter === "queued") labels.push("Queued only");
-  if (input.filter === "exported") labels.push("Exported only");
   const query = input.query?.trim();
   if (query) labels.push(`search “${query}”`);
   return labels;

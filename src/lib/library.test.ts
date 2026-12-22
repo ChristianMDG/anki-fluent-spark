@@ -38,7 +38,6 @@ function card(overrides: Partial<CardRow> & { id: string; word: string }): CardR
     level: "B1",
     definition: null,
     french: null,
-    exported: false,
     needs_review: false,
     ...overrides,
   };
@@ -55,7 +54,6 @@ const searchCards: CardRow[] = [
     level: "b2",
     definition: "A <b>coffee</b> house",
     french: "Café<br>Restaurant",
-    exported: true,
     fsrs_state: "review",
     fsrs_stability: 30,
     fsrs_difficulty: 5,
@@ -106,27 +104,13 @@ describe("Library search and normalisation", () => {
     );
   });
 
-  test("export, due and flagged filters combine with search", () => {
-    assert.deepEqual(
-      filterLibraryCards(searchCards, { filter: "queued", now: NOW }).map((c) => c.id),
-      ["2", "3"],
-    );
-    assert.deepEqual(
-      filterLibraryCards(searchCards, { filter: "exported", now: NOW }).map((c) => c.id),
-      ["1"],
-    );
+  test("due and flagged filters combine with search", () => {
     assert.deepEqual(
       filterLibraryCards(searchCards, { flaggedOnly: true, now: NOW }).map((c) => c.id),
       ["2"],
     );
     assert.deepEqual(
       filterLibraryCards(searchCards, { dueOnly: true, now: NOW }).map((c) => c.id),
-      ["1"],
-    );
-    assert.deepEqual(
-      filterLibraryCards(searchCards, { filter: "exported", dueOnly: true, now: NOW }).map(
-        (c) => c.id,
-      ),
       ["1"],
     );
     assert.deepEqual(
@@ -300,7 +284,6 @@ describe("Learning views and summary", () => {
       fsrs_difficulty: 5,
       repetitions: 4,
       due_at: "2026-01-04T00:00:00.000Z",
-      exported: true,
       needs_review: true,
     }),
   ];
@@ -315,12 +298,7 @@ describe("Learning views and summary", () => {
     assert.deepEqual(ids({ view: "mastered" }), ["mastered1"]);
   });
 
-  test("view combines with export, due and flagged filters", () => {
-    assert.deepEqual(ids({ view: "learning", filter: "queued" }), [
-      "started1",
-      "learn1",
-      "review1",
-    ]);
+  test("view combines with due and flagged filters", () => {
     assert.deepEqual(ids({ view: "all", dueOnly: true }), [
       "started1",
       "learn1",
@@ -328,12 +306,10 @@ describe("Learning views and summary", () => {
       "mastered1",
     ]);
     assert.deepEqual(ids({ view: "learning", flaggedOnly: true }), []);
-    assert.deepEqual(ids({ view: "mastered", filter: "exported", flaggedOnly: true }), [
-      "mastered1",
-    ]);
+    assert.deepEqual(ids({ view: "mastered", flaggedOnly: true }), ["mastered1"]);
   });
 
-  test("summarizeLibrary aggregates statuses, due and export counters", () => {
+  test("summarizeLibrary aggregates statuses, due and flagged counters", () => {
     assert.deepEqual(summarizeLibrary(lifecycleCards, NOW), {
       total: 5,
       new: 1,
@@ -342,19 +318,17 @@ describe("Learning views and summary", () => {
       mastered: 1,
       due: 4,
       flagged: 1,
-      queued: 4,
-      exported: 1,
     });
   });
 });
 
 describe("URL search schema", () => {
-  test("accepts valid views/filters and drops malformed or removed values", () => {
+  test("accepts valid views and drops malformed or removed values", () => {
     assert.deepEqual(
       librarySearchSchema.parse({
         view: "learning",
         q: "  hello  ",
-        filter: "queued",
+        filter: "exported",
         sort: "alpha",
         due: "1",
         review: "1",
@@ -362,7 +336,6 @@ describe("URL search schema", () => {
       {
         view: "learning",
         q: "hello",
-        filter: "queued",
         sort: "alpha",
         due: "1",
         review: "1",
@@ -377,7 +350,7 @@ describe("URL search schema", () => {
       tag: "Tech",
     });
     assert.equal(malformed.view, undefined);
-    assert.equal(malformed.filter, undefined);
+    assert.equal((malformed as Record<string, unknown>).filter, undefined);
     assert.equal(malformed.sort, undefined);
     assert.equal(malformed.due, undefined);
     assert.equal(malformed.review, undefined);
@@ -617,8 +590,6 @@ describe("Library counter and filter consistency", () => {
       mastered: 0,
       due: 46,
       flagged: 0,
-      queued: 75,
-      exported: 0,
     });
     // Every vocabulary row contributes to exactly one lifecycle bucket; due is
     // an orthogonal review-card subset, never added into the lifecycle total.
@@ -717,21 +688,18 @@ describe("Library counter and filter consistency", () => {
       stage: "recall",
       due: "1",
       q: "hello",
-      filter: "queued",
     });
     const flagged = toggleFlaggedFilterSearch(search, true);
     assert.deepEqual(flagged, {
       review: "1",
       sort: "alpha",
       q: "hello",
-      filter: "queued",
     });
 
     const cleared = clearLibraryFiltersSearch({
       ...flagged,
       view: "new",
       q: "hello",
-      filter: "queued",
       stage: "recall",
     });
     assert.deepEqual(cleared, { view: "new", sort: "alpha" });
@@ -901,8 +869,6 @@ describe("Library counter and filter consistency", () => {
       mastered: 0,
       due: 0,
       flagged: 0,
-      queued: 0,
-      exported: 0,
     });
 
     const added = card({ id: "flow", word: "flow" });

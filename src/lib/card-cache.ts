@@ -9,7 +9,6 @@ import { toLibraryListRow } from "@/lib/queries";
  */
 
 const LIBRARY_LIST_KEY = ["cards", "list"] as const;
-const PENDING_COUNT_KEY = ["cards", "pending-count"] as const;
 const DUE_COUNT_KEY = ["cards", "due-count"] as const;
 const DUE_QUEUE_KEY = ["cards", "due-queue"] as const;
 
@@ -23,15 +22,6 @@ export function patchLibraryCardCache(
   );
   qc.setQueryData<Partial<CardRow>>(["card-detail", cardId], (detail) =>
     detail ? { ...detail, ...patch } : detail,
-  );
-}
-
-/** Mark a batch of exported cards in the cached list without refetching it. */
-export function markCardsExportedInCache(qc: QueryClient, cardIds: readonly string[]): void {
-  const ids = new Set(cardIds);
-  if (ids.size === 0) return;
-  qc.setQueryData<CardRow[]>(LIBRARY_LIST_KEY, (cards) =>
-    cards?.map((card) => (ids.has(card.id) && !card.exported ? { ...card, exported: true } : card)),
   );
 }
 
@@ -61,11 +51,6 @@ export function clearLibraryCaches(qc: QueryClient): void {
   qc.removeQueries({ queryKey: ["lesson"] });
 }
 
-/** Counts affected by an `exported` flag change (header export badge). */
-export function invalidateExportBadges(qc: QueryClient): void {
-  qc.invalidateQueries({ queryKey: PENDING_COUNT_KEY });
-}
-
 /** Counts affected by a `needs_review` flag change (home/review stats). */
 export function invalidateReviewBadges(qc: QueryClient): void {
   qc.invalidateQueries({ queryKey: ["stats"] });
@@ -77,7 +62,6 @@ export function invalidateReviewBadges(qc: QueryClient): void {
  * Library lifecycle counts are derived directly from the cached card list.
  */
 export function invalidateCardAggregates(qc: QueryClient): void {
-  qc.invalidateQueries({ queryKey: PENDING_COUNT_KEY });
   qc.invalidateQueries({ queryKey: DUE_COUNT_KEY });
   qc.invalidateQueries({ queryKey: DUE_QUEUE_KEY });
   qc.invalidateQueries({ queryKey: ["stats"] });

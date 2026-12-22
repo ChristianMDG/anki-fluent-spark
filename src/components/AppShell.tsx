@@ -1,13 +1,7 @@
-import {
-  Link,
-  useNavigate,
-  useRouter,
-  useRouterState,
-} from "@tanstack/react-router";
+import { Link, useNavigate, useRouter, useRouterState } from "@tanstack/react-router";
 import { Suspense, lazy, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   BookOpen,
-  Download,
   Home,
   Library,
   LogOut,
@@ -22,9 +16,6 @@ import {
 } from "lucide-react";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
-import type { Tables } from "@/integrations/supabase/types";
-import { downloadTsv } from "@/lib/tsv-export";
-import { toast } from "sonner";
 import { VideoPlayerProvider } from "@/lib/video-player-context";
 import { QuickAddProvider, useQuickAdd } from "@/lib/quick-add-context";
 import { PRACTICE_MODULES } from "@/components/ModuleCard";
@@ -84,18 +75,6 @@ function ShellInner({ children }: { children: ReactNode }) {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteLoaded, setPaletteLoaded] = useState(false);
   const [quickAddLoaded, setQuickAddLoaded] = useState(false);
-
-  const { data: pending = 0 } = useQuery({
-    queryKey: ["cards", "pending-count"],
-    queryFn: async () => {
-      const { count } = await supabase
-        .from("cards")
-        .select("id", { count: "exact", head: true })
-        .eq("exported", false);
-      return count ?? 0;
-    },
-    staleTime: 5000,
-  });
 
   // Live due count for the Review badge and command palette.
   const { data: dueCount = 0 } = useQuery({
@@ -177,62 +156,6 @@ function ShellInner({ children }: { children: ReactNode }) {
       ? "Practice"
       : (PRIMARY_NAV.find((n) => pathname === n.to || pathname.startsWith(n.to + "/"))?.label ??
         "System");
-
-  async function handleExport() {
-    // Page through the queue: PostgREST caps a response at 1000 rows, so a
-    // single unbounded select silently exported only the first 1000 cards.
-    const PAGE_SIZE = 500;
-    const rows: Tables<"cards">[] = [];
-    for (let from = 0; ; from += PAGE_SIZE) {
-      const { data, error } = await supabase
-        .from("cards")
-        .select("*")
-        .eq("exported", false)
-        .order("created_at", { ascending: true })
-        .order("id", { ascending: true })
-        .range(from, from + PAGE_SIZE - 1);
-      if (error) return toast.error(error.message);
-      const page = data ?? [];
-      rows.push(...page);
-      if (page.length < PAGE_SIZE) break;
-    }
-    if (rows.length === 0) return toast.info("No cards to export");
-    downloadTsv(
-      rows.map((c) => ({
-        word: c.word,
-        ipa: c.ipa ?? "",
-        pos: c.pos ?? "",
-        level: c.level ?? "",
-        definition: c.definition ?? "",
-        french: c.french ?? "",
-        grammar: c.grammar ?? "",
-        examples: c.examples ?? "",
-        cloze: c.cloze ?? "",
-        speaking_q1: c.speaking_q1 ?? "",
-        speaking_a1: c.speaking_a1 ?? "",
-        speaking_q2: c.speaking_q2 ?? "",
-        speaking_a2: c.speaking_a2 ?? "",
-      })),
-    );
-    const ids = rows.map((c) => c.id);
-    // Chunk the update: a single `.in()` with thousands of UUIDs overflows the
-    // request URL.
-    let markError: { message: string } | null = null;
-    for (let i = 0; i < ids.length && !markError; i += 200) {
-      const { error } = await supabase
-        .from("cards")
-        .update({ exported: true })
-        .in("id", ids.slice(i, i + 200));
-      if (error) markError = error;
-    }
-    qc.invalidateQueries({ queryKey: ["cards"] });
-    if (markError) {
-      return toast.error(
-        `File downloaded, but the export queue was not updated: ${markError.message}`,
-      );
-    }
-    toast.success(`${rows.length} card(s) exported`);
-  }
 
   async function handleSignOut() {
     await qc.cancelQueries();
@@ -391,7 +314,9 @@ function ShellInner({ children }: { children: ReactNode }) {
                   className="hidden md:flex items-center gap-1.5 rounded-xl px-3 py-2 border border-[var(--color-border)]/50 bg-white/5 hover:bg-white/10 text-xs text-neutral-200 hover:text-white transition-colors"
                 >
                   <Plus size={14} className="text-[var(--color-crimson)]" />
-                  <span className="font-audiowide text-[10px] uppercase tracking-wider">Add word</span>
+                  <span className="font-audiowide text-[10px] uppercase tracking-wider">
+                    Add word
+                  </span>
                 </button>
 
                 {/* Command palette trigger */}
@@ -405,18 +330,6 @@ function ShellInner({ children }: { children: ReactNode }) {
                   <Search size={14} />
                   <span className="hidden lg:inline text-[10px] font-mono text-neutral-400">
                     {isMac ? "⌘K" : "Ctrl K"}
-                  </span>
-                </button>
-
-                {/* Data Extraction / Export Core Action */}
-                <button
-                  onClick={handleExport}
-                  className="btn-crimson font-audiowide text-[11px] tracking-widest uppercase flex items-center gap-2 md:gap-2.5 rounded-xl px-3 md:px-4 py-2 shadow-[0_4px_20px_rgba(237,28,36,0.2)] hover:shadow-[0_4px_25px_rgba(237,28,36,0.4)] transition-all duration-300"
-                >
-                  <Download size={14} />
-                  <span className="hidden sm:inline">Export Intel</span>
-                  <span className="rounded-md bg-black/50 border border-white/10 px-1.5 py-0.5 text-[9px] font-mono text-[var(--color-gold)]">
-                    {pending}
                   </span>
                 </button>
               </div>
@@ -444,7 +357,10 @@ function ShellInner({ children }: { children: ReactNode }) {
                   active ? "text-[var(--color-gold)]" : "text-neutral-500"
                 }`}
               >
-                <Icon size={18} className={active ? "drop-shadow-[0_0_5px_rgba(255,184,0,0.4)]" : ""} />
+                <Icon
+                  size={18}
+                  className={active ? "drop-shadow-[0_0_5px_rgba(255,184,0,0.4)]" : ""}
+                />
                 <span className="font-audiowide text-[8px] tracking-wide uppercase whitespace-nowrap">
                   {n.label}
                 </span>
@@ -474,7 +390,9 @@ function ShellInner({ children }: { children: ReactNode }) {
           >
             <Sparkles
               size={18}
-              className={isPracticePath(pathname) ? "drop-shadow-[0_0_5px_rgba(255,184,0,0.4)]" : ""}
+              className={
+                isPracticePath(pathname) ? "drop-shadow-[0_0_5px_rgba(255,184,0,0.4)]" : ""
+              }
             />
             <span className="font-audiowide text-[8px] tracking-wide uppercase whitespace-nowrap">
               Practice

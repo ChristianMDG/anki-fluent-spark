@@ -11,17 +11,13 @@ import { summarizeReviewWorkload } from "@/lib/review-session";
 import {
   deleteAllCards,
   deleteCardById,
-  fetchCardsByIds,
   fetchLibraryCards,
   findExistingCardByWord,
-  markCardsExported,
   QUERY_FRESHNESS,
 } from "@/lib/queries";
 import {
   clearLibraryCaches,
   invalidateCardAggregates,
-  invalidateExportBadges,
-  markCardsExportedInCache,
   prependLibraryCard,
   removeLibraryCardFromCache,
 } from "@/lib/card-cache";
@@ -39,7 +35,6 @@ import {
   toggleDueFilterSearch,
   toggleFlaggedFilterSearch,
   type LibraryEmptyActionKind,
-  type LibraryFilter,
   type LibrarySearch,
   type LibrarySort,
   type LibraryView,
@@ -72,11 +67,9 @@ import {
   ChevronsDownUp,
   ChevronsUpDown,
   AlertTriangle,
-  Download,
   Flag,
 } from "lucide-react";
 import { confirmDialog } from "@/components/ConfirmDialog";
-import { downloadTsv, toExportableCard } from "@/lib/tsv-export";
 
 export const Route = createFileRoute("/_authenticated/library")({
   loader: async ({ context }) => {
@@ -100,7 +93,6 @@ function GeneratePage() {
   const navigate = useNavigate();
   const search = Route.useSearch();
   const view: LibraryView = search.view ?? "all";
-  const filter: LibraryFilter = search.filter ?? "all";
   const sort: LibrarySort = search.sort ?? "recent";
   const dueOnly = search.due === "1";
   const flaggedOnly = search.review === "1";
@@ -113,7 +105,6 @@ function GeneratePage() {
   const [q, setQ] = useState(urlQuery);
   const [debouncedQ, setDebouncedQ] = useState(urlQuery);
   const [closedGroups, setClosedGroups] = useState<Set<string>>(new Set());
-  const [exporting, setExporting] = useState(false);
   const [clearing, setClearing] = useState(false);
   const [layoutTick, setLayoutTick] = useState(0);
   const [practiceCard, setPracticeCard] = useState<CardRow | null>(null);
@@ -329,8 +320,8 @@ function GeneratePage() {
   );
   const totalCount = summary.total;
   // The composer preview keeps the full generated row (heavy lesson fields),
-  // while the cached list row refreshes its lifecycle/export fields. Merge the
-  // two so "Start learning" or a fresh review is reflected immediately.
+  // while the cached list row refreshes its lifecycle fields. Merge the two so
+  // "Start learning" or a fresh review is reflected immediately.
   const liveCurrentCard = useMemo(() => {
     if (!currentCard) return null;
     const cached = listData.find((c) => c.id === currentCard.id);
@@ -362,7 +353,6 @@ function GeneratePage() {
         filterLibraryCards(listData, {
           query: debouncedQ,
           view,
-          filter,
           dueOnly,
           flaggedOnly,
           masteryByCardId: masteryByCardId ?? undefined,
@@ -370,50 +360,8 @@ function GeneratePage() {
         }),
         sort,
       ),
-    [listData, debouncedQ, view, filter, dueOnly, flaggedOnly, masteryByCardId, stageFilter, sort],
+    [listData, debouncedQ, view, dueOnly, flaggedOnly, masteryByCardId, stageFilter, sort],
   );
-
-  async function exportFiltered() {
-    if (exporting) return;
-    if (filtered.length === 0) {
-      toast.info("No cards to export");
-      return;
-    }
-    setExporting(true);
-    try {
-      // The list holds light rows; fetch the full 13-field rows for export only.
-      const fullById = await fetchCardsByIds(filtered.map((c) => c.id));
-      const rows = filtered.map((c) => fullById.get(c.id)).filter((c): c is CardRow => !!c);
-      if (rows.length === 0) {
-        toast.info("No cards to export");
-        return;
-      }
-      const ids = rows.map((c) => c.id);
-      downloadTsv(rows.map(toExportableCard));
-      try {
-        await markCardsExported(ids);
-        markCardsExportedInCache(qc, ids);
-        const exportedIds = new Set(ids);
-        setCurrentCard((prev) =>
-          prev && exportedIds.has(prev.id) ? { ...prev, exported: true } : prev,
-        );
-        invalidateExportBadges(qc);
-        toast.success(`${rows.length} card(s) exported`);
-      } catch (err) {
-        qc.invalidateQueries({ queryKey: ["cards", "list"] });
-        invalidateExportBadges(qc);
-        toast.error(
-          `File downloaded, but the export queue could not be updated: ${
-            err instanceof Error ? err.message : "unknown error"
-          }`,
-        );
-      }
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Export failed");
-    } finally {
-      setExporting(false);
-    }
-  }
 
   // While actively searching or using flat quick filters, a flat list is faster
   // to scan than level folders. Otherwise the library reads as collapsible CEFR folders.
@@ -441,8 +389,7 @@ function GeneratePage() {
     setLayoutTick((t) => t + 1);
   }
 
-  const hasActiveFilters =
-    !!debouncedQ.trim() || filter !== "all" || dueOnly || flaggedOnly || !!stageFilter;
+  const hasActiveFilters = !!debouncedQ.trim() || dueOnly || flaggedOnly || !!stageFilter;
 
   const emptyState = useMemo(() => {
     if (filtered.length > 0) return null;
@@ -450,7 +397,6 @@ function GeneratePage() {
       summary,
       query: debouncedQ,
       view,
-      filter,
       dueOnly,
       flaggedOnly,
       stage: stageFilter ?? null,
@@ -461,7 +407,6 @@ function GeneratePage() {
     summary,
     debouncedQ,
     view,
-    filter,
     dueOnly,
     flaggedOnly,
     stageFilter,
@@ -614,15 +559,6 @@ function GeneratePage() {
             </h2>
           </div>
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => void exportFiltered()}
-              disabled={exporting}
-              className="btn-crimson rounded-lg px-4 py-2 text-sm flex items-center gap-2 disabled:opacity-60"
-            >
-              {exporting ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}
-              {exporting ? "Exporting…" : "Export selection"}
-            </button>
             {totalCount > 0 && (
               <button
                 type="button"
@@ -733,35 +669,6 @@ function GeneratePage() {
                       <X size={12} />
                     </button>
                   )}
-                </div>
-
-                <div
-                  role="group"
-                  aria-label="Filter by export status"
-                  className="flex gap-1 glass-panel-soft p-1 rounded-lg"
-                >
-                  {(
-                    [
-                      ["all", "All", summary.total],
-                      ["queued", "Queued", summary.queued],
-                      ["exported", "Exported", summary.exported],
-                    ] as const
-                  ).map(([key, label, count]) => (
-                    <button
-                      type="button"
-                      key={key}
-                      onClick={() => updateSearch({ filter: key === "all" ? undefined : key })}
-                      aria-pressed={filter === key}
-                      className={`px-3 py-1.5 rounded-md text-xs label-mono transition flex items-center gap-1.5 ${
-                        filter === key
-                          ? "bg-[color:var(--color-crimson)]/40 text-foreground"
-                          : "text-muted-foreground hover:text-foreground"
-                      }`}
-                    >
-                      {label}
-                      <span className="text-[10px] opacity-60">{count}</span>
-                    </button>
-                  ))}
                 </div>
 
                 {masteryStageCounts && (

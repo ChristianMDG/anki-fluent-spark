@@ -119,7 +119,7 @@ export async function fetchDueCount(): Promise<number> {
 }
 
 // ---------------------------------------------------------------------------
-// Library list (light columns) + full-row fetch for export
+// Library list (light columns)
 // ---------------------------------------------------------------------------
 
 export const LIBRARY_LIST_COLUMNS = [
@@ -130,7 +130,6 @@ export const LIBRARY_LIST_COLUMNS = [
   "level",
   "definition",
   "french",
-  "exported",
   "needs_review",
   "due_at",
   "created_at",
@@ -174,7 +173,6 @@ export function toLibraryListRow(card: CardRow): CardRow {
     level: card.level,
     definition: card.definition,
     french: card.french,
-    exported: card.exported,
     needs_review: card.needs_review,
     due_at: card.due_at,
     created_at: card.created_at,
@@ -188,21 +186,6 @@ export function toLibraryListRow(card: CardRow): CardRow {
     fsrs_last_review: card.fsrs_last_review ?? null,
     repetitions: card.repetitions ?? 0,
   };
-}
-
-/** Fetch full rows (all 13 fields + provenance) for the selected ids. */
-export async function fetchCardsByIds(ids: string[]): Promise<Map<string, CardRow>> {
-  const byId = new Map<string, CardRow>();
-  const CHUNK = 150;
-  for (let i = 0; i < ids.length; i += CHUNK) {
-    const chunk = ids.slice(i, i + CHUNK);
-    const { data, error } = await supabase.from("cards").select("*").in("id", chunk);
-    if (error) throw error;
-    for (const row of (data ?? []) as CardRow[]) {
-      byId.set(row.id, row);
-    }
-  }
-  return byId;
 }
 
 const CARD_DETAIL_BASE_COLUMNS =
@@ -264,11 +247,6 @@ function assertNoError(error: { message: string } | null, fallback: string): voi
   if (error) throw new Error(error.message || fallback);
 }
 
-export async function setCardExported(cardId: string, exported: boolean): Promise<void> {
-  const { error } = await supabase.from("cards").update({ exported }).eq("id", cardId);
-  assertNoError(error, "Could not update the export queue.");
-}
-
 export async function setCardNeedsReview(cardId: string, needsReview: boolean): Promise<void> {
   const { error } = await supabase
     .from("cards")
@@ -315,21 +293,6 @@ export async function deleteAllCards(): Promise<void> {
   if (!user) throw new Error("You need to be signed in to clear your library.");
   const { error } = await supabase.from("cards").delete().eq("user_id", user.id);
   assertNoError(error, "Could not clear the library.");
-}
-
-/**
- * Mark exported cards in chunks: one `.in()` with thousands of UUIDs overflows
- * the PostgREST request URL.
- */
-export async function markCardsExported(cardIds: string[]): Promise<void> {
-  const CHUNK = 200;
-  for (let i = 0; i < cardIds.length; i += CHUNK) {
-    const { error } = await supabase
-      .from("cards")
-      .update({ exported: true })
-      .in("id", cardIds.slice(i, i + CHUNK));
-    assertNoError(error, "Could not update the export queue.");
-  }
 }
 
 // ---------------------------------------------------------------------------
