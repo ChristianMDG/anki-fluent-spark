@@ -6,6 +6,8 @@ import {
   MASTERED_MIN_REPETITIONS,
   MASTERED_MIN_STABILITY_DAYS,
   cardEditSchema,
+  clearLibraryFiltersSearch,
+  describeLibraryEmptyState,
   fieldErrorsFrom,
   filterLibraryCards,
   getCardLibraryStatus,
@@ -17,11 +19,14 @@ import {
   librarySearchSchema,
   normalizeLevel,
   normalizeSearch,
+  selectLibraryViewSearch,
   sortLibraryCards,
   startLearningPatch,
   summarizeLibrary,
   toCardContentPatch,
   toCardEditValues,
+  toggleDueFilterSearch,
+  toggleFlaggedFilterSearch,
 } from "./library";
 import { frenchHtmlToText, parseCard } from "./parse-card";
 import { assessVocabularyMastery, buildVocabularyAssessments } from "./mastery";
@@ -561,5 +566,391 @@ describe("Mastery-aware Library status", () => {
       }).map((c) => c.id),
       [],
     );
+  });
+});
+
+describe("Library counter and filter consistency", () => {
+  const AUDIT_NOW = new Date("2026-12-22T12:00:00.000Z");
+
+  // Mirrors the reported production state: 75 vocabulary rows, 28 unstarted
+  // New Words, 47 started Learning entries, 0 multi-signal Mastered, 46 due
+  // review cards. New words deliberately carry a past due_at to prove they are
+  // never counted as due before learning starts.
+  const reportedFixture: CardRow[] = [
+    ...Array.from({ length: 28 }, (_, i) =>
+      card({
+        id: `new-${i}`,
+        word: `new ${i}`,
+        due_at: "2026-12-01T00:00:00.000Z",
+      }),
+    ),
+    ...Array.from({ length: 40 }, (_, i) =>
+      card({
+        id: `learn-${i}`,
+        word: `learn ${i}`,
+        fsrs_state: "learning",
+        card_state: "learning",
+        fsrs_stability: 1.2,
+        repetitions: 1,
+        due_at: "2026-12-22T10:00:00.000Z",
+      }),
+    ),
+    ...Array.from({ length: 7 }, (_, i) =>
+      card({
+        id: `review-${i}`,
+        word: `review ${i}`,
+        fsrs_state: "review",
+        fsrs_stability: 10,
+        repetitions: 2,
+        due_at: i < 6 ? "2026-12-01T00:00:00.000Z" : "2026-12-30T00:00:00.000Z",
+      }),
+    ),
+  ];
+
+  test("reported counters come from one consistent row classification", () => {
+    const summary = summarizeLibrary(reportedFixture, AUDIT_NOW);
+    assert.deepEqual(summary, {
+      total: 75,
+      new: 28,
+      learning: 40,
+      review: 7,
+      mastered: 0,
+      due: 46,
+      flagged: 0,
+      queued: 75,
+      exported: 0,
+    });
+    // Every vocabulary row contributes to exactly one lifecycle bucket; due is
+    // an orthogonal review-card subset, never added into the lifecycle total.
+    assert.equal(summary.new + summary.learning + summary.review + summary.mastered, summary.total);
+    assert.ok(summary.due <= summary.total - summary.new);
+
+    const at = { now: AUDIT_NOW };
+    assert.equal(filterLibraryCards(reportedFixture, { ...at, view: "all" }).length, 75);
+    assert.equal(filterLibraryCards(reportedFixture, { ...at, view: "new" }).length, 28);
+    assert.equal(filterLibraryCards(reportedFixture, { ...at, view: "learning" }).length, 47);
+    assert.equal(filterLibraryCards(reportedFixture, { ...at, view: "mastered" }).length, 0);
+    assert.equal(filterLibraryCards(reportedFixture, { ...at, dueOnly: true }).length, 46);
+  });
+
+  test("legacy due=1&view=new URL is diagnosed and repaired by filter actions", () => {
+    const legacy = librarySearchSchema.parse({ due: "1", view: "new", sort: "alpha" });
+    assert.deepEqual(legacy, { due: "1", view: "new", sort: "alpha" });
+
+    // The impossible intersection still yields 0 (no silent data changes) ...
+    assert.equal(
+      filterLibraryCards(reportedFixture, {
+        view: "new",
+        dueOnly: true,
+        now: AUDIT_NOW,
+      }).length,
+      0,
+    );
+
+    // ... but it is no longer described as "Nothing due right now".
+    const summary = summarizeLibrary(reportedFixture, AUDIT_NOW);
+    const state = describeLibraryEmptyState({
+      summary,
+      view: "new",
+      dueOnly: true,
+    });
+    assert.equal(state.reason, "due-hidden");
+    assert.match(state.title, /46 cards due now/);
+    assert.match(state.description, /New Words have not started review yet/);
+    assert.ok(state.actions.some((a) => a.kind === "show-due"));
+    assert.ok(state.actions.some((a) => a.kind === "show-all"));
+
+    // Clicking a view tab clears incompatible quick filters and shows its count.
+    const newView = selectLibraryViewSearch(legacy, "new");
+    assert.deepEqual(newView, { view: "new", sort: "alpha" });
+    assert.equal(
+      filterLibraryCards(reportedFixture, {
+        view: newView.view,
+        now: AUDIT_NOW,
+      }).length,
+      28,
+    );
+
+    const learningView = selectLibraryViewSearch(legacy, "learning");
+    assert.equal(learningView.due, undefined);
+    assert.equal(learningView.view, "learning");
+    assert.equal(
+      filterLibraryCards(reportedFixture, {
+        view: learningView.view,
+        now: AUDIT_NOW,
+      }).length,
+      47,
+    );
+
+    const masteredView = selectLibraryViewSearch(legacy, "mastered");
+    assert.equal(masteredView.due, undefined);
+    assert.equal(masteredView.view, "mastered");
+    assert.equal(
+      filterLibraryCards(reportedFixture, {
+        view: masteredView.view,
+        now: AUDIT_NOW,
+      }).length,
+      0,
+    );
+
+    // Clicking Due now drops the incompatible New Words view and shows all 46.
+    const dueOnly = toggleDueFilterSearch(legacy, true);
+    assert.deepEqual(dueOnly, { due: "1", sort: "alpha" });
+    assert.equal(
+      filterLibraryCards(reportedFixture, {
+        dueOnly: dueOnly.due === "1",
+        now: AUDIT_NOW,
+      }).length,
+      46,
+    );
+
+    // Turning Due now off leaves the restored unfiltered list available.
+    const dueOff = toggleDueFilterSearch(dueOnly, false);
+    assert.equal(dueOff.due, undefined);
+    assert.equal(filterLibraryCards(reportedFixture, { now: AUDIT_NOW }).length, 75);
+  });
+
+  test("flagged quick filter is a global scope and clear preserves only view/sort", () => {
+    const search = librarySearchSchema.parse({
+      view: "learning",
+      sort: "alpha",
+      stage: "recall",
+      due: "1",
+      q: "hello",
+      filter: "queued",
+    });
+    const flagged = toggleFlaggedFilterSearch(search, true);
+    assert.deepEqual(flagged, {
+      review: "1",
+      sort: "alpha",
+      q: "hello",
+      filter: "queued",
+    });
+
+    const cleared = clearLibraryFiltersSearch({
+      ...flagged,
+      view: "new",
+      q: "hello",
+      filter: "queued",
+      stage: "recall",
+    });
+    assert.deepEqual(cleared, { view: "new", sort: "alpha" });
+  });
+
+  test("empty category and hidden-filter diagnostics stay accurate", () => {
+    const summary = summarizeLibrary(reportedFixture, AUDIT_NOW);
+
+    const masteredEmpty = describeLibraryEmptyState({ summary, view: "mastered" });
+    assert.equal(masteredEmpty.reason, "no-mastered");
+    assert.match(masteredEmpty.title, /No Mastered words yet/);
+    assert.match(masteredEmpty.description, /47 words/);
+
+    const newOnly = reportedFixture.filter((c) => !isCardStarted(c));
+    const newOnlySummary = summarizeLibrary(newOnly, AUDIT_NOW);
+    assert.equal(newOnlySummary.new, 28);
+    assert.equal(newOnlySummary.learning, 0);
+    assert.equal(newOnlySummary.due, 0);
+    const trulyNothingDue = describeLibraryEmptyState({
+      summary: newOnlySummary,
+      dueOnly: true,
+    });
+    assert.equal(trulyNothingDue.reason, "nothing-due");
+    assert.equal(trulyNothingDue.title, "Nothing due right now");
+
+    const searchEmpty = describeLibraryEmptyState({
+      summary,
+      query: "zzz",
+    });
+    assert.equal(searchEmpty.reason, "no-match");
+    assert.match(searchEmpty.description, /search “zzz”/);
+    assert.ok(searchEmpty.actions.some((a) => a.kind === "clear-filters"));
+    assert.ok(searchEmpty.actions.some((a) => a.kind === "show-all"));
+
+    const emptyLibrary = describeLibraryEmptyState({
+      summary: summarizeLibrary([], AUDIT_NOW),
+    });
+    assert.equal(emptyLibrary.reason, "no-cards");
+  });
+
+  test("search combines with views, due, and mastery filters with explanations", () => {
+    const fixture: CardRow[] = [
+      card({ id: "n-alpha", word: "alpha new" }),
+      card({
+        id: "l-alpha",
+        word: "alpha learn",
+        fsrs_state: "learning",
+        fsrs_stability: 1.5,
+        repetitions: 1,
+        due_at: "2026-12-20T00:00:00.000Z",
+      }),
+      card({
+        id: "r-beta",
+        word: "beta review",
+        fsrs_state: "review",
+        fsrs_stability: 10,
+        repetitions: 2,
+        due_at: "2026-12-30T00:00:00.000Z",
+      }),
+      card({
+        id: "m-alpha",
+        word: "alpha mastered",
+        fsrs_state: "review",
+        fsrs_stability: 30,
+        repetitions: 5,
+        due_at: "2026-12-20T00:00:00.000Z",
+      }),
+    ];
+    const at = { now: AUDIT_NOW, query: "alpha" };
+    assert.deepEqual(
+      filterLibraryCards(fixture, { ...at, view: "new" }).map((c) => c.id),
+      ["n-alpha"],
+    );
+    assert.deepEqual(
+      filterLibraryCards(fixture, { ...at, view: "learning" }).map((c) => c.id),
+      ["l-alpha"],
+    );
+    assert.deepEqual(
+      filterLibraryCards(fixture, { ...at, view: "mastered" }).map((c) => c.id),
+      ["m-alpha"],
+    );
+    assert.deepEqual(
+      filterLibraryCards(fixture, { ...at, dueOnly: true }).map((c) => c.id),
+      ["l-alpha", "m-alpha"],
+    );
+
+    const hiddenBySearch = describeLibraryEmptyState({
+      summary: summarizeLibrary(fixture, AUDIT_NOW),
+      query: "beta",
+      dueOnly: true,
+      view: "new",
+    });
+    assert.equal(hiddenBySearch.reason, "due-hidden");
+    assert.match(hiddenBySearch.description, /New Words have not started review yet/);
+    assert.match(hiddenBySearch.description, /search “beta”/);
+  });
+
+  test("new words without review cards, unscheduled learning, due and overdue", () => {
+    const fixture: CardRow[] = [
+      card({
+        id: "new-past-due",
+        word: "new past due",
+        due_at: "2026-12-01T00:00:00.000Z",
+      }),
+      card({
+        id: "learning-unscheduled",
+        word: "unscheduled",
+        fsrs_state: "learning",
+        fsrs_stability: 1,
+        repetitions: 1,
+      }),
+      card({
+        id: "learning-future",
+        word: "future",
+        fsrs_state: "learning",
+        fsrs_stability: 1,
+        repetitions: 1,
+        due_at: "2026-12-25T00:00:00.000Z",
+      }),
+      card({
+        id: "learning-overdue",
+        word: "overdue",
+        fsrs_state: "learning",
+        fsrs_stability: 1,
+        repetitions: 1,
+        due_at: "2026-12-20T00:00:00.000Z",
+      }),
+      card({
+        id: "review-today",
+        word: "today",
+        fsrs_state: "review",
+        fsrs_stability: 10,
+        repetitions: 2,
+        due_at: AUDIT_NOW.toISOString(),
+      }),
+      card({
+        id: "mastered-overdue",
+        word: "mastered overdue",
+        fsrs_state: "review",
+        fsrs_stability: 30,
+        repetitions: 5,
+        due_at: "2026-12-19T00:00:00.000Z",
+      }),
+    ];
+    const summary = summarizeLibrary(fixture, AUDIT_NOW);
+    assert.equal(summary.total, 6);
+    assert.equal(summary.new, 1);
+    assert.equal(summary.learning, 3);
+    assert.equal(summary.review, 1);
+    assert.equal(summary.mastered, 1);
+    assert.equal(summary.due, 3);
+    assert.equal(isCardDue(fixture[0], AUDIT_NOW), false);
+    assert.equal(isCardDue(fixture[1], AUDIT_NOW), false);
+    assert.equal(isCardDue(fixture[2], AUDIT_NOW), false);
+    assert.equal(isCardDue(fixture[3], AUDIT_NOW), true);
+    assert.equal(isCardDue(fixture[4], AUDIT_NOW), true);
+    assert.equal(isCardDue(fixture[5], AUDIT_NOW), true);
+  });
+
+  test("counts update through add, start learning, FSRS review and delete", () => {
+    let cards: CardRow[] = [];
+    assert.deepEqual(summarizeLibrary(cards, AUDIT_NOW), {
+      total: 0,
+      new: 0,
+      learning: 0,
+      review: 0,
+      mastered: 0,
+      due: 0,
+      flagged: 0,
+      queued: 0,
+      exported: 0,
+    });
+
+    const added = card({ id: "flow", word: "flow" });
+    cards = [added];
+    let summary = summarizeLibrary(cards, AUDIT_NOW);
+    assert.equal(summary.total, 1);
+    assert.equal(summary.new, 1);
+    assert.equal(summary.due, 0);
+
+    const started: CardRow = { ...added, ...startLearningPatch(AUDIT_NOW) };
+    cards = [started];
+    summary = summarizeLibrary(cards, AUDIT_NOW);
+    assert.equal(summary.new, 0);
+    assert.equal(summary.learning, 1);
+    assert.equal(summary.due, 1);
+
+    const reviewed: CardRow = { ...started, ...gradeCard(started, "good", AUDIT_NOW) };
+    cards = [reviewed];
+    summary = summarizeLibrary(cards, AUDIT_NOW);
+    assert.equal(summary.total, 1);
+    assert.equal(summary.new, 0);
+    assert.equal(summary.learning + summary.review + summary.mastered, 1);
+    assert.ok(reviewed.due_at && new Date(reviewed.due_at).getTime() > AUDIT_NOW.getTime());
+    assert.equal(summary.due, 0);
+    assert.equal(
+      summarizeLibrary(cards, new Date(new Date(reviewed.due_at!).getTime() + 1000)).due,
+      1,
+    );
+
+    cards = [];
+    summary = summarizeLibrary(cards, AUDIT_NOW);
+    assert.equal(summary.total, 0);
+    assert.equal(summary.learning, 0);
+    assert.equal(summary.due, 0);
+  });
+
+  test("duplicate word rows are counted as separate vocabulary entries, not shared cards", () => {
+    // The current schema stores vocabulary content and its FSRS review state on
+    // one `cards` row (1:1); there is no separate vocabulary-entry table and no
+    // 1:N vocabulary -> cards relation. Two rows with the same word remain two
+    // vocabulary entries, each counted once.
+    const duplicateWords = [
+      card({ id: "dup-1", word: "same word" }),
+      card({ id: "dup-2", word: "same word" }),
+    ];
+    const summary = summarizeLibrary(duplicateWords, AUDIT_NOW);
+    assert.equal(summary.total, 2);
+    assert.equal(summary.new, 2);
+    assert.equal(summary.due, 0);
   });
 });

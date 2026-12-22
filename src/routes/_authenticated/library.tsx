@@ -26,13 +26,19 @@ import {
   removeLibraryCardFromCache,
 } from "@/lib/card-cache";
 import {
+  clearLibraryFiltersSearch,
+  describeLibraryEmptyState,
   filterLibraryCards,
   getCardLifecycleStatus,
   groupCardsByLevel,
   isCardStarted,
   librarySearchSchema,
+  selectLibraryViewSearch,
   sortLibraryCards,
   summarizeLibrary,
+  toggleDueFilterSearch,
+  toggleFlaggedFilterSearch,
+  type LibraryEmptyActionKind,
   type LibraryFilter,
   type LibrarySearch,
   type LibrarySort,
@@ -254,19 +260,44 @@ function GeneratePage() {
     });
   }
 
-  function clearFilters() {
-    setQ("");
-    setDebouncedQ("");
+  function replaceSearch(updater: (prev: LibrarySearch) => LibrarySearch) {
     navigate({
       to: "/library",
-      search: (prev) => {
-        const next: LibrarySearch = {};
-        if (prev.view) next.view = prev.view;
-        if (prev.sort) next.sort = prev.sort;
-        return next;
-      },
+      search: (prev) => updater(prev),
       replace: true,
     });
+  }
+
+  function clearSearchInput() {
+    setQ("");
+    setDebouncedQ("");
+  }
+
+  function clearFilters() {
+    clearSearchInput();
+    replaceSearch(clearLibraryFiltersSearch);
+  }
+
+  function handleEmptyAction(kind: LibraryEmptyActionKind) {
+    const sortPatch: LibrarySearch = search.sort ? { sort: search.sort } : {};
+    if (kind === "clear-filters") {
+      clearFilters();
+      return;
+    }
+    clearSearchInput();
+    if (kind === "show-due") {
+      replaceSearch(() => ({ ...sortPatch, due: "1" }));
+      return;
+    }
+    if (kind === "show-flagged") {
+      replaceSearch(() => ({ ...sortPatch, review: "1" }));
+      return;
+    }
+    if (kind === "show-stage" && stageFilter) {
+      replaceSearch(() => ({ ...sortPatch, stage: stageFilter }));
+      return;
+    }
+    replaceSearch(() => sortPatch);
   }
 
   const listData = useMemo(() => history.data ?? [], [history.data]);
@@ -412,6 +443,30 @@ function GeneratePage() {
 
   const hasActiveFilters =
     !!debouncedQ.trim() || filter !== "all" || dueOnly || flaggedOnly || !!stageFilter;
+
+  const emptyState = useMemo(() => {
+    if (filtered.length > 0) return null;
+    return describeLibraryEmptyState({
+      summary,
+      query: debouncedQ,
+      view,
+      filter,
+      dueOnly,
+      flaggedOnly,
+      stage: stageFilter ?? null,
+      stageCounts: masteryStageCounts,
+    });
+  }, [
+    filtered.length,
+    summary,
+    debouncedQ,
+    view,
+    filter,
+    dueOnly,
+    flaggedOnly,
+    stageFilter,
+    masteryStageCounts,
+  ]);
 
   return (
     <div className="max-w-5xl mx-auto space-y-8 animate-in fade-in slide-in-from-bottom-2 duration-300">
@@ -594,7 +649,7 @@ function GeneratePage() {
                   <button
                     type="button"
                     key={tab.key}
-                    onClick={() => updateSearch({ view: tab.key === "all" ? undefined : tab.key })}
+                    onClick={() => replaceSearch((prev) => selectLibraryViewSearch(prev, tab.key))}
                     aria-pressed={view === tab.key}
                     className={`px-3 py-1.5 rounded-md text-xs transition flex items-center gap-1.5 whitespace-nowrap ${
                       view === tab.key
@@ -611,7 +666,7 @@ function GeneratePage() {
               <div className="flex items-center gap-1.5 sm:ml-auto">
                 <button
                   type="button"
-                  onClick={() => updateSearch({ due: dueOnly ? undefined : "1" })}
+                  onClick={() => replaceSearch((prev) => toggleDueFilterSearch(prev, !dueOnly))}
                   aria-pressed={dueOnly}
                   title="Show cards whose next review is due now"
                   className={`flex items-center gap-1.5 text-xs px-3 py-2 rounded-lg border transition ${
@@ -629,7 +684,9 @@ function GeneratePage() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => updateSearch({ review: flaggedOnly ? undefined : "1" })}
+                  onClick={() =>
+                    replaceSearch((prev) => toggleFlaggedFilterSearch(prev, !flaggedOnly))
+                  }
                   aria-pressed={flaggedOnly}
                   title="Show cards you manually flagged for review"
                   className={`flex items-center gap-1.5 text-xs px-3 py-2 rounded-lg border transition ${
@@ -816,38 +873,44 @@ function GeneratePage() {
               Your library could not be loaded. Use “Try again” above.
             </p>
           </div>
-        ) : filtered.length === 0 ? (
-          <div className="glass-panel-soft p-10 text-center space-y-2">
-            {dueOnly ? (
-              <>
-                <p className="text-2xl">✅</p>
-                <p className="text-sm font-medium text-white">Nothing due right now</p>
-                <p className="text-xs text-muted-foreground">
-                  Cards you start learning will appear here when their next review is due.
-                </p>
-              </>
-            ) : flaggedOnly ? (
-              <>
-                <p className="text-2xl">✅</p>
-                <p className="text-sm font-medium text-white">No flagged cards</p>
-                <p className="text-xs text-muted-foreground">
-                  Use the <Flag size={11} className="inline" /> flag on any card to add it here.
-                </p>
-              </>
-            ) : stageFilter ? (
-              <>
-                <p className="text-2xl">🧭</p>
-                <p className="text-sm font-medium text-white">No cards at this mastery stage</p>
-                <p className="text-xs text-muted-foreground">
-                  Pick another stage or clear the filter to see your full mastery path.
-                </p>
-              </>
-            ) : (
-              <p className="text-sm text-muted-foreground">
-                {listData.length === 0
-                  ? "No cards yet — generate your first one above."
-                  : "No cards match this filter."}
+        ) : emptyState ? (
+          <div className="glass-panel-soft p-10 text-center space-y-3">
+            {emptyState.reason === "nothing-due" || emptyState.reason === "no-flagged" ? (
+              <p className="text-2xl" aria-hidden="true">
+                ✅
               </p>
+            ) : emptyState.reason === "due-hidden" ||
+              emptyState.reason === "flagged-hidden" ||
+              emptyState.reason === "stage-hidden" ? (
+              <p className="text-2xl" aria-hidden="true">
+                ⚠️
+              </p>
+            ) : emptyState.reason === "no-cards" ? null : (
+              <p className="text-2xl" aria-hidden="true">
+                🧭
+              </p>
+            )}
+            <p className="text-sm font-medium text-white">{emptyState.title}</p>
+            <p className="text-xs text-muted-foreground max-w-xl mx-auto leading-relaxed">
+              {emptyState.description}
+            </p>
+            {emptyState.actions.length > 0 && (
+              <div className="flex items-center justify-center gap-2 flex-wrap pt-1">
+                {emptyState.actions.map((action) => (
+                  <button
+                    type="button"
+                    key={action.kind}
+                    onClick={() => handleEmptyAction(action.kind)}
+                    className={
+                      action.kind === "show-all" || action.kind === "clear-filters"
+                        ? "text-xs px-3 py-2 rounded-lg border border-[color:var(--color-border)] text-muted-foreground hover:text-foreground hover:bg-white/5 transition"
+                        : "btn-crimson rounded-lg px-3 py-2 text-xs font-medium"
+                    }
+                  >
+                    {action.label}
+                  </button>
+                ))}
+              </div>
             )}
           </div>
         ) : isSearching || stageFilter || !groups ? (

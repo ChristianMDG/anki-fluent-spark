@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { CardRow } from "@/components/VocabCard";
 import { formatDelayLabel } from "./fsrs-scheduler";
 import { frenchHtmlToText, frenchTextToHtml } from "./parse-card";
-import type { MasteryAssessment, MasteryStage } from "./mastery";
+import { MASTERY_STAGE_LABELS, type MasteryAssessment, type MasteryStage } from "./mastery";
 
 // ---------------------------------------------------------------------------
 // Constants & types
@@ -18,6 +18,13 @@ export type LevelGroupKey = (typeof LEVEL_ORDER)[number];
 /** Main Library views (Learning groups the active Learning + Review states). */
 export const LIBRARY_VIEWS = ["all", "new", "learning", "mastered"] as const;
 export type LibraryView = (typeof LIBRARY_VIEWS)[number];
+
+export const LIBRARY_VIEW_LABELS: Record<LibraryView, string> = {
+  all: "All Words",
+  new: "New Words",
+  learning: "Learning",
+  mastered: "Mastered",
+};
 
 /** Export-queue filter kept alongside the learning lifecycle views. */
 export const LIBRARY_FILTERS = ["all", "queued", "exported"] as const;
@@ -63,6 +70,61 @@ export const librarySearchSchema = z.object({
 });
 
 export type LibrarySearch = z.infer<typeof librarySearchSchema>;
+
+/**
+ * Selecting a primary view tab must show that view's global counter. Quick
+ * status filters from another scope (notably `due=1` + `view=new`, which can
+ * never intersect because New Words are not scheduled yet) are cleared so the
+ * URL and visible filter buttons stay in sync with the displayed records.
+ */
+export function selectLibraryViewSearch(prev: LibrarySearch, view: LibraryView): LibrarySearch {
+  const next: LibrarySearch = { ...prev };
+  if (view === "all") delete next.view;
+  else next.view = view;
+  delete next.due;
+  delete next.review;
+  return next;
+}
+
+/**
+ * Toggle the global "Due now" quick filter. Due cards are started review
+ * cards, so enabling it switches to the global due scope instead of keeping a
+ * view (such as New Words) or stage filter that would hide due cards.
+ */
+export function toggleDueFilterSearch(prev: LibrarySearch, enabled: boolean): LibrarySearch {
+  const next: LibrarySearch = { ...prev };
+  if (enabled) {
+    next.due = "1";
+    delete next.view;
+    delete next.stage;
+    delete next.review;
+  } else {
+    delete next.due;
+  }
+  return next;
+}
+
+/** Toggle the global "Flagged" quick filter (same scope rules as Due now). */
+export function toggleFlaggedFilterSearch(prev: LibrarySearch, enabled: boolean): LibrarySearch {
+  const next: LibrarySearch = { ...prev };
+  if (enabled) {
+    next.review = "1";
+    delete next.due;
+    delete next.view;
+    delete next.stage;
+  } else {
+    delete next.review;
+  }
+  return next;
+}
+
+/** Clear additive filters while keeping the active primary view and sort. */
+export function clearLibraryFiltersSearch(prev: LibrarySearch): LibrarySearch {
+  const next: LibrarySearch = {};
+  if (prev.view) next.view = prev.view;
+  if (prev.sort) next.sort = prev.sort;
+  return next;
+}
 
 // ---------------------------------------------------------------------------
 // Normalisation helpers
@@ -354,6 +416,191 @@ export function summarizeLibrary(
   }
 
   return summary;
+}
+
+// ---------------------------------------------------------------------------
+// Empty-state diagnostics (never claim "nothing due" when due cards are hidden)
+// ---------------------------------------------------------------------------
+
+export type LibraryEmptyActionKind =
+  "show-all" | "show-due" | "show-flagged" | "show-stage" | "clear-filters";
+
+export interface LibraryEmptyAction {
+  kind: LibraryEmptyActionKind;
+  label: string;
+}
+
+export interface LibraryEmptyState {
+  reason:
+    | "no-cards"
+    | "nothing-due"
+    | "due-hidden"
+    | "no-flagged"
+    | "flagged-hidden"
+    | "no-mastered"
+    | "no-new"
+    | "no-learning"
+    | "stage-hidden"
+    | "no-match";
+  title: string;
+  description: string;
+  actions: LibraryEmptyAction[];
+}
+
+export interface LibraryEmptyStateInput {
+  summary: LibrarySummary;
+  query?: string;
+  view?: LibraryView;
+  filter?: LibraryFilter;
+  dueOnly?: boolean;
+  flaggedOnly?: boolean;
+  stage?: MasteryStage | null;
+  stageCounts?: Record<MasteryStage, number> | null;
+}
+
+function activeFilterLabels(
+  input: LibraryEmptyStateInput,
+  options: { includeDue?: boolean; includeFlagged?: boolean; includeStage?: boolean } = {},
+): string[] {
+  const labels: string[] = [];
+  const includeDue = options.includeDue ?? true;
+  const includeFlagged = options.includeFlagged ?? true;
+  const includeStage = options.includeStage ?? true;
+  if (input.view && input.view !== "all") labels.push(LIBRARY_VIEW_LABELS[input.view]);
+  if (includeDue && input.dueOnly) labels.push("Due now");
+  if (includeFlagged && input.flaggedOnly) labels.push("Flagged");
+  if (includeStage && input.stage) labels.push(`${MASTERY_STAGE_LABELS[input.stage]} stage`);
+  if (input.filter === "queued") labels.push("Queued only");
+  if (input.filter === "exported") labels.push("Exported only");
+  const query = input.query?.trim();
+  if (query) labels.push(`search “${query}”`);
+  return labels;
+}
+
+function plural(count: number, singular: string, pluralWord = `${singular}s`): string {
+  return `${count} ${count === 1 ? singular : pluralWord}`;
+}
+
+/**
+ * Explain an empty Library result from global counters and active filters.
+ * The counters stay global; this only explains why the filtered list is empty
+ * and offers actions that remove the conflicting constraints.
+ */
+export function describeLibraryEmptyState(input: LibraryEmptyStateInput): LibraryEmptyState {
+  const { summary } = input;
+  if (summary.total === 0) {
+    return {
+      reason: "no-cards",
+      title: "No cards yet",
+      description: "Generate your first word above — it will appear here as a New Word.",
+      actions: [],
+    };
+  }
+
+  if (input.dueOnly) {
+    if (summary.due > 0) {
+      const others = activeFilterLabels(input, { includeDue: false });
+      const filterText = others.length > 0 ? others.join(" + ") : "other filters";
+      const newConflict = input.view === "new";
+      return {
+        reason: "due-hidden",
+        title: `${plural(summary.due, "card")} due now — hidden by other filters`,
+        description: newConflict
+          ? `New Words have not started review yet, so none can be due. Your other active filters (${filterText}) hide the ${plural(summary.due, "due review card")}.`
+          : `Your other active filters (${filterText}) hide the ${plural(summary.due, "due review card")}.`,
+        actions: [
+          { kind: "show-due", label: `Show ${plural(summary.due, "due card")}` },
+          { kind: "show-all", label: `Show all ${summary.total} words` },
+        ],
+      };
+    }
+    const others = activeFilterLabels(input, { includeDue: false });
+    return {
+      reason: "nothing-due",
+      title: "Nothing due right now",
+      description:
+        "No started cards have a review due. Cards you start learning will appear here when their next review is due.",
+      actions:
+        others.length > 0 ? [{ kind: "show-all", label: `Show all ${summary.total} words` }] : [],
+    };
+  }
+
+  if (input.flaggedOnly) {
+    const others = activeFilterLabels(input, { includeFlagged: false });
+    if (summary.flagged > 0) {
+      return {
+        reason: "flagged-hidden",
+        title: `${plural(summary.flagged, "flagged card")} hidden by other filters`,
+        description: `Your other active filters (${others.join(" + ") || "other filters"}) hide the ${plural(summary.flagged, "flagged card")}.`,
+        actions: [
+          { kind: "show-flagged", label: `Show ${plural(summary.flagged, "flagged card")}` },
+          { kind: "show-all", label: `Show all ${summary.total} words` },
+        ],
+      };
+    }
+    return {
+      reason: "no-flagged",
+      title: "No flagged cards",
+      description: "Use the flag on any card to add it here.",
+      actions: [],
+    };
+  }
+
+  if (input.view === "mastered" && summary.mastered === 0) {
+    const learningTotal = summary.learning + summary.review;
+    return {
+      reason: "no-mastered",
+      title: "No Mastered words yet",
+      description: `No vocabulary word satisfies every mastery signal yet${learningTotal > 0 ? `; ${plural(learningTotal, "word")} ${learningTotal === 1 ? "is" : "are"} still in Learning` : ""}. Mastery needs recognition, comprehension, both recall directions, sentence production, spaced FSRS review and no repeated recent mistakes.`,
+      actions: [{ kind: "show-all", label: `Show all ${summary.total} words` }],
+    };
+  }
+
+  if (input.view === "new" && summary.new === 0) {
+    return {
+      reason: "no-new",
+      title: "No New Words",
+      description: "Every word in your library has started learning.",
+      actions: [{ kind: "show-all", label: `Show all ${summary.total} words` }],
+    };
+  }
+
+  if (input.view === "learning" && summary.learning + summary.review === 0) {
+    return {
+      reason: "no-learning",
+      title: "No words in Learning",
+      description: "Start a New Word from the library to move it into Learning and schedule it.",
+      actions: [{ kind: "show-all", label: `Show all ${summary.total} words` }],
+    };
+  }
+
+  if (input.stage && input.stageCounts && input.stageCounts[input.stage] > 0) {
+    const others = activeFilterLabels(input, { includeStage: false });
+    const stageCount = input.stageCounts[input.stage];
+    return {
+      reason: "stage-hidden",
+      title: `${plural(stageCount, "card")} at this mastery stage hidden by other filters`,
+      description: `Your other active filters (${others.join(" + ") || "other filters"}) hide the ${plural(stageCount, "card")} at the ${MASTERY_STAGE_LABELS[input.stage]} stage.`,
+      actions: [
+        { kind: "show-stage", label: `Show ${plural(stageCount, "card")}` },
+        { kind: "show-all", label: `Show all ${summary.total} words` },
+      ],
+    };
+  }
+
+  const active = activeFilterLabels(input);
+  return {
+    reason: "no-match",
+    title: "No cards match these filters",
+    description:
+      active.length > 0
+        ? `Your active filters (${active.join(" + ")}) match none of your ${plural(summary.total, "vocabulary word")}. The global counters above still describe your whole library.`
+        : `None of your ${plural(summary.total, "vocabulary word")} match the current filters.`,
+    actions: [
+      { kind: "clear-filters", label: "Clear filters" },
+      { kind: "show-all", label: `Show all ${summary.total} words` },
+    ],
+  };
 }
 
 // ---------------------------------------------------------------------------

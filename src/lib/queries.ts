@@ -10,7 +10,7 @@ import { isMissingColumnError } from "./postgrest-errors";
  * New word is started from Library. Unstarted New cards are excluded.
  */
 const STARTED_CARD_FILTER =
-  "fsrs_state.in.(learning,review,relearning),card_state.in.(learning,review,relearning)";
+  "fsrs_state.in.(learning,review,relearning),card_state.in.(learning,review,relearning),fsrs_last_review.not.is.null,last_reviewed_at.not.is.null";
 
 /**
  * Freshness overrides for the queries that must feel live. The QueryClient
@@ -74,11 +74,9 @@ export async function fetchHomeStats(): Promise<HomeStats> {
 
   let dueCardsCount = 0;
   if (dueCardsResult.error) {
-    // Fallback if due_at column doesn't exist on remote DB yet
-    const { count: allCardsCount } = await supabase
-      .from("cards")
-      .select("id", { count: "exact", head: true });
-    dueCardsCount = allCardsCount ?? 0;
+    // Fallback if due_at column doesn't exist on remote DB yet: never mark
+    // every card as due; reuse the shared due selector instead.
+    dueCardsCount = await fetchDueCount();
   } else {
     dueCardsCount = dueCardsResult.count ?? 0;
   }
@@ -108,10 +106,14 @@ export async function fetchDueCount(): Promise<number> {
     .lte("due_at", now)
     .or(STARTED_CARD_FILTER);
   if (error) {
-    const { count: all } = await supabase
-      .from("cards")
-      .select("id", { count: "exact", head: true });
-    return all ?? 0;
+    // Never report every vocabulary entry as due when the scheduling query
+    // fails. Fall back to the same light rows and pure selector Library uses.
+    try {
+      const cards = await fetchLibraryCards();
+      return cards.filter((card) => isCardDue(card)).length;
+    } catch {
+      return 0;
+    }
   }
   return count ?? 0;
 }
