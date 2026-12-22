@@ -8,6 +8,12 @@ ALTER TABLE public.learner_profile
   ADD COLUMN IF NOT EXISTS learning_goals text[] NOT NULL DEFAULT '{}';
 
 -- 2. Allow recommended words to keep their provenance on the created card ----
+-- Ensure provenance columns exist even if migration 0005 was skipped (the
+-- constraint below references cards.source_type). Idempotent and additive.
+ALTER TABLE public.cards ADD COLUMN IF NOT EXISTS source_type text;
+ALTER TABLE public.cards ADD COLUMN IF NOT EXISTS source_ref text;
+ALTER TABLE public.cards ADD COLUMN IF NOT EXISTS source_context text;
+
 ALTER TABLE public.cards DROP CONSTRAINT IF EXISTS cards_source_type_check;
 ALTER TABLE public.cards
   ADD CONSTRAINT cards_source_type_check
