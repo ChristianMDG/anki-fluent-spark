@@ -1,7 +1,7 @@
 import { supabase } from "@/integrations/supabase/client";
 import type { CardRow } from "@/components/VocabCard";
 import { computeDayStreak, toDayKey } from "@/lib/day-key";
-import { cardFlagPatch, isCardDue, startLearningPatch, type CardContentPatch } from "./library";
+import { isCardDue, startLearningPatch, type CardContentPatch } from "./library";
 import { isMissingColumnError } from "./postgrest-errors";
 
 /**
@@ -250,7 +250,7 @@ function assertNoError(error: { message: string } | null, fallback: string): voi
 export async function setCardNeedsReview(cardId: string, needsReview: boolean): Promise<void> {
   const { error } = await supabase
     .from("cards")
-    .update(cardFlagPatch(needsReview))
+    .update({ needs_review: needsReview })
     .eq("id", cardId);
   assertNoError(error, "Could not update the review flag.");
 }

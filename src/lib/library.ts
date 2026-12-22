@@ -112,11 +112,6 @@ export function toggleFlaggedFilterSearch(prev: LibrarySearch, enabled: boolean)
   return next;
 }
 
-/** Fields manually flagged for review through Library/lesson/Grammar. */
-export function cardFlagPatch(flagged: boolean): Pick<CardRow, "needs_review"> {
-  return { needs_review: flagged };
-}
-
 /** Clear additive filters while keeping the active primary view and sort. */
 export function clearLibraryFiltersSearch(prev: LibrarySearch): LibrarySearch {
   const next: LibrarySearch = {};
