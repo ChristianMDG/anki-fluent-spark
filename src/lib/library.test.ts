@@ -1,7 +1,10 @@
 import { describe, it as test } from "node:test";
 import { strict as assert } from "node:assert";
+import { QueryClient } from "@tanstack/react-query";
 import type { CardRow } from "@/components/VocabCard";
+import { patchLibraryCardCache } from "./card-cache";
 import { gradeCard } from "./fsrs-scheduler";
+import { LIBRARY_LIST_COLUMNS, toLibraryListRow } from "./queries";
 import {
   MASTERED_MIN_REPETITIONS,
   MASTERED_MIN_STABILITY_DAYS,
@@ -19,6 +22,7 @@ import {
   librarySearchSchema,
   normalizeLevel,
   normalizeSearch,
+  cardFlagPatch,
   selectLibraryViewSearch,
   sortLibraryCards,
   startLearningPatch,
@@ -703,6 +707,77 @@ describe("Library counter and filter consistency", () => {
       stage: "recall",
     });
     assert.deepEqual(cleared, { view: "new", sort: "alpha" });
+  });
+
+  test("flagging and unflagging updates the cached list, filter and counter", () => {
+    const qc = new QueryClient();
+    qc.setQueryData<CardRow[]>(["cards", "list"], reportedFixture);
+
+    // Flag one new card: only needs_review changes; lifecycle stays New.
+    patchLibraryCardCache(qc, "new-0", cardFlagPatch(true));
+    let cached = qc.getQueryData<CardRow[]>(["cards", "list"]);
+    assert.equal(cached?.find((c) => c.id === "new-0")?.needs_review, true);
+    assert.equal(getCardLifecycleStatus(cached![0]), "new");
+
+    let summary = summarizeLibrary(cached!, AUDIT_NOW);
+    assert.equal(summary.flagged, 1);
+    assert.equal(summary.total, 75);
+    assert.equal(summary.new, 28);
+    assert.equal(summary.learning, 40);
+    assert.equal(summary.review, 7);
+    assert.equal(summary.due, 46);
+    assert.deepEqual(
+      filterLibraryCards(cached!, { flaggedOnly: true, now: AUDIT_NOW }).map((c) => c.id),
+      ["new-0"],
+    );
+
+    // Flag a second card and unflag the first.
+    patchLibraryCardCache(qc, "new-1", cardFlagPatch(true));
+    patchLibraryCardCache(qc, "new-0", cardFlagPatch(false));
+    cached = qc.getQueryData<CardRow[]>(["cards", "list"]);
+    summary = summarizeLibrary(cached!, AUDIT_NOW);
+    assert.equal(summary.flagged, 1);
+    assert.deepEqual(
+      filterLibraryCards(cached!, { flaggedOnly: true, now: AUDIT_NOW }).map((c) => c.id),
+      ["new-1"],
+    );
+
+    // Unflagging the last card clears both the filtered list and counter.
+    patchLibraryCardCache(qc, "new-1", cardFlagPatch(false));
+    cached = qc.getQueryData<CardRow[]>(["cards", "list"]);
+    assert.equal(summarizeLibrary(cached!, AUDIT_NOW).flagged, 0);
+    assert.deepEqual(
+      filterLibraryCards(cached!, { flaggedOnly: true, now: AUDIT_NOW }).map((c) => c.id),
+      [],
+    );
+  });
+
+  test("flag persistence uses needs_review and survives a reload", () => {
+    assert.deepEqual(cardFlagPatch(true), { needs_review: true });
+    assert.deepEqual(cardFlagPatch(false), { needs_review: false });
+    assert.match(LIBRARY_LIST_COLUMNS, /\bneeds_review\b/);
+
+    const persistedRow = card({
+      id: "persisted",
+      word: "persisted",
+      needs_review: true,
+      fsrs_state: "review",
+      fsrs_stability: 10,
+      repetitions: 2,
+    });
+    const reloaded = toLibraryListRow(persistedRow);
+    assert.equal(reloaded.needs_review, true);
+    assert.equal(reloaded.fsrs_state, "review");
+    assert.deepEqual(
+      filterLibraryCards([reloaded], {
+        flaggedOnly: true,
+        now: AUDIT_NOW,
+      }).map((c) => c.id),
+      ["persisted"],
+    );
+
+    // A reloaded `?review=1` URL keeps the Flagged filter active.
+    assert.deepEqual(librarySearchSchema.parse({ review: "1" }), { review: "1" });
   });
 
   test("empty category and hidden-filter diagnostics stay accurate", () => {

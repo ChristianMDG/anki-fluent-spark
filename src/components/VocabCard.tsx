@@ -1,7 +1,6 @@
 import { memo, useEffect, useState } from "react";
 import {
   Book,
-  Check,
   Trash2,
   Volume2,
   AlertTriangle,
@@ -18,12 +17,9 @@ import {
 import { toast } from "sonner";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { grammarToHtml, examplesToHtml, clozeToHtml, safeBasicHtml } from "@/lib/parse-card";
-import { fetchCardDetail, setCardNeedsReview, startCardLearning } from "@/lib/queries";
-import {
-  invalidateCardAggregates,
-  invalidateReviewBadges,
-  patchLibraryCardCache,
-} from "@/lib/card-cache";
+import { fetchCardDetail, startCardLearning } from "@/lib/queries";
+import { invalidateCardAggregates, patchLibraryCardCache } from "@/lib/card-cache";
+import { useCardFlag } from "@/hooks/use-card-flag";
 import {
   getCardLibraryStatus,
   getNextReviewLabel,
@@ -116,10 +112,15 @@ function VocabCardComponent({
     if (!isFlipControlled) setInternalFlipped(next);
     onFlippedChange?.(next);
   }
-  const [needsReview, setNeedsReview] = useState(card.needs_review);
   const [overrides, setOverrides] = useState<Partial<CardRow>>({});
   const [deleting, setDeleting] = useState(false);
   const qc = useQueryClient();
+  const {
+    flagged: needsReview,
+    isPending: flagPending,
+    toggle: toggleNeedsReview,
+    syncFlag,
+  } = useCardFlag(card.id, card.needs_review);
 
   // Light Library rows omit the heavy fields; fetch them on first flip and let
   // React Query cache the detail for subsequent flips / visits.
@@ -158,33 +159,6 @@ function VocabCardComponent({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [card.id, compact]);
 
-  // Actions (review-mode flags, starting learning) update the row and
-  // patch/invalidate the caches. Keep the local optimistic state in sync with
-  // the refreshed row, otherwise the card keeps showing a stale flag.
-  useEffect(() => {
-    setNeedsReview(card.needs_review);
-  }, [card.needs_review]);
-
-  const reviewMutation = useMutation({
-    mutationFn: (next: boolean) => setCardNeedsReview(card.id, next),
-    onMutate: (next) => {
-      setNeedsReview(next);
-      patchLibraryCardCache(qc, card.id, { needs_review: next });
-      return { previous: !next };
-    },
-    onError: (err, _next, context) => {
-      if (context) {
-        setNeedsReview(context.previous);
-        patchLibraryCardCache(qc, card.id, { needs_review: context.previous });
-      }
-      toast.error(err instanceof Error ? err.message : "Could not update the review flag.");
-    },
-    onSuccess: (_data, next) => {
-      invalidateReviewBadges(qc);
-      toast.success(next ? "Flagged for review" : "Marked as reviewed");
-    },
-  });
-
   const startMutation = useMutation({
     mutationFn: () => startCardLearning(card.id),
     onMutate: () => {
@@ -207,11 +181,6 @@ function VocabCardComponent({
       toast.success("Learning started — card added to your review queue");
     },
   });
-
-  function toggleNeedsReview() {
-    if (reviewMutation.isPending) return;
-    reviewMutation.mutate(!needsReview);
-  }
 
   function startLearning() {
     if (startMutation.isPending) return;
@@ -278,6 +247,29 @@ function VocabCardComponent({
     nextReviewLabel === "Due now" ? "Due now" : `Next review ${nextReviewLabel}`;
   const reviewsCount = detailCard.repetitions ?? 0;
 
+  const flagToggle = (
+    <button
+      type="button"
+      onClick={toggleNeedsReview}
+      disabled={flagPending}
+      title={needsReview ? `Unflag ${displayWord}` : `Flag ${displayWord} for review`}
+      aria-label={needsReview ? `Unflag ${displayWord}` : `Flag ${displayWord} for review`}
+      aria-pressed={needsReview}
+      className={`h-8 px-2 rounded-md flex items-center justify-center gap-1 border text-[11px] font-medium transition disabled:opacity-50 ${
+        needsReview
+          ? "border-amber-500/40 text-amber-300 bg-amber-500/10 hover:bg-amber-500/20"
+          : "border-white/5 text-muted-foreground hover:text-amber-400 hover:border-amber-500/30 hover:bg-amber-500/5"
+      }`}
+    >
+      {flagPending ? (
+        <Loader2 size={13} className="animate-spin" />
+      ) : (
+        <Flag size={13} className={needsReview ? "fill-current" : ""} />
+      )}
+      <span>{needsReview ? "Unflag" : "Flag"}</span>
+    </button>
+  );
+
   return (
     <>
       {/* Flip container: perspective on the wrapper, rotateY on the inner
@@ -304,14 +296,17 @@ function VocabCardComponent({
           >
             <div className="pointer-events-none absolute inset-x-0 h-[1px] bg-[var(--color-crimson)]/25 opacity-0 group-hover:opacity-100 group-hover:animate-[scanline_2.4s_infinite_linear] z-0" />
 
-            <div className="flex items-center justify-between h-5 mb-4 shrink-0 relative z-[1]">
-              <div className="flex items-center gap-1.5 text-muted-foreground/60">
+            <div className="flex items-center justify-between gap-2 h-8 mb-4 shrink-0 relative z-[1]">
+              <div className="flex items-center gap-1.5 text-muted-foreground/60 min-w-0">
                 <Fingerprint size={11} className="shrink-0" />
-                <span className="label-mono text-[9px] tracking-[0.2em] whitespace-nowrap">
+                <span className="label-mono text-[9px] tracking-[0.2em] whitespace-nowrap truncate">
                   FILE #{dossierNumber}
                 </span>
               </div>
-              <div className="h-5 flex items-center">{statusBadge}</div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {statusBadge}
+                {flagToggle}
+              </div>
             </div>
 
             <button
@@ -665,25 +660,7 @@ function VocabCardComponent({
                     <Pencil size={14} />
                   </button>
 
-                  <button
-                    type="button"
-                    onClick={toggleNeedsReview}
-                    disabled={reviewMutation.isPending}
-                    title={needsReview ? "Mark as reviewed" : "Flag for review"}
-                    aria-label={
-                      needsReview
-                        ? `Mark ${displayWord} as reviewed`
-                        : `Flag ${displayWord} for review`
-                    }
-                    aria-pressed={needsReview}
-                    className={`p-1.5 h-8 w-8 rounded-md flex items-center justify-center border transition disabled:opacity-50 ${
-                      needsReview
-                        ? "border-amber-500/40 text-amber-400 bg-amber-500/10 hover:bg-amber-500/20"
-                        : "border-white/5 text-muted-foreground hover:text-amber-400 hover:border-amber-500/30 hover:bg-amber-500/5"
-                    }`}
-                  >
-                    {needsReview ? <Check size={14} /> : <Flag size={14} />}
-                  </button>
+                  {flagToggle}
 
                   {onDelete && (
                     <button
@@ -715,7 +692,7 @@ function VocabCardComponent({
           ipa={displayIpa ?? ""}
           level={displayLevel ?? ""}
           initialNeedsReview={needsReview}
-          onReviewChange={setNeedsReview}
+          onReviewChange={syncFlag}
           onClose={() => setOpenLesson(false)}
         />
       )}

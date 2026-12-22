@@ -1,11 +1,10 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { X, RefreshCw, Volume2, Check, Loader2 } from "lucide-react";
+import { X, RefreshCw, Volume2, Flag, Loader2 } from "lucide-react";
 import { useServerFn } from "@tanstack/react-start";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { generateFullLesson, type FullLesson } from "@/lib/vocab.functions";
-import { setCardNeedsReview } from "@/lib/queries";
-import { invalidateReviewBadges, patchLibraryCardCache } from "@/lib/card-cache";
+import { useCardFlag } from "@/hooks/use-card-flag";
 import { speakEnglish } from "@/lib/speech";
 import { useDialogA11y } from "@/hooks/use-dialog-a11y";
 import { toast } from "sonner";
@@ -49,35 +48,20 @@ export function FullLessonModal({
   const scrollRef = useRef<HTMLDivElement>(null);
   const titleId = useId();
   const [activeSection, setActiveSection] = useState<string>("explanation");
-  const [needsReview, setNeedsReview] = useState<boolean>(!!initialNeedsReview);
+  const {
+    flagged: needsReview,
+    isPending: flagPending,
+    setFlag,
+  } = useCardFlag(cardId, !!initialNeedsReview, { onFlagChange: onReviewChange });
 
   useDialogA11y({ containerRef: dialogRef, onClose });
 
-  async function updateReviewFlag(next: boolean, successMessage?: string) {
-    const previous = needsReview;
-    setNeedsReview(next);
-    onReviewChange?.(next);
-    patchLibraryCardCache(qc, cardId, { needs_review: next });
-    try {
-      await setCardNeedsReview(cardId, next);
-      invalidateReviewBadges(qc);
-      if (successMessage) toast.success(successMessage);
-    } catch (err) {
-      setNeedsReview(previous);
-      onReviewChange?.(previous);
-      patchLibraryCardCache(qc, cardId, { needs_review: previous });
-      toast.error(err instanceof Error ? err.message : "Could not update the review flag.");
-    }
-  }
-
   function flagReview() {
-    if (needsReview) return;
-    void updateReviewFlag(true);
+    setFlag(true);
   }
 
-  function clearReview() {
-    if (!needsReview) return;
-    void updateReviewFlag(false, "Marked as reviewed");
+  function toggleFlag() {
+    setFlag(!needsReview);
   }
 
   const query = useQuery({
@@ -162,15 +146,26 @@ export function FullLessonModal({
             </div>
           </div>
           <div className="flex items-center gap-2 shrink-0">
-            {needsReview && (
-              <button
-                type="button"
-                onClick={clearReview}
-                className="hidden sm:flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-md border border-amber-500/40 text-amber-300 hover:bg-amber-500/10 transition"
-              >
-                <Check size={13} /> Mark as reviewed
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={toggleFlag}
+              disabled={flagPending}
+              aria-pressed={needsReview}
+              aria-label={needsReview ? `Unflag ${word}` : `Flag ${word} for review`}
+              title={needsReview ? "Remove flag" : "Flag for review"}
+              className={`flex items-center gap-1.5 text-xs px-2.5 py-1.5 rounded-md border transition disabled:opacity-50 ${
+                needsReview
+                  ? "border-amber-500/40 text-amber-300 bg-amber-500/10 hover:bg-amber-500/20"
+                  : "border-[color:var(--color-border)] text-muted-foreground hover:text-amber-300 hover:border-amber-500/40 hover:bg-amber-500/5"
+              }`}
+            >
+              {flagPending ? (
+                <Loader2 size={13} className="animate-spin" />
+              ) : (
+                <Flag size={13} className={needsReview ? "fill-current" : ""} />
+              )}
+              <span>{needsReview ? "Unflag" : "Flag"}</span>
+            </button>
             <button
               type="button"
               data-autofocus
