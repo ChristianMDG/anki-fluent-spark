@@ -57,6 +57,13 @@
       "when": 1797405482180,
       "tag": "0007_vocabulary_mastery_evidence",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1798047559274,
+      "tag": "0008_custom_pronunciation_analysis",
+      "breakpoints": true
     }
   ]
 }

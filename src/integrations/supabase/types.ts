@@ -193,6 +193,7 @@ export type Database = {
       }
       custom_pronunciation_items: {
         Row: {
+          analysis: Json | null
           articulation_tip: string
           challenge_category: string
           confusable_alternative: string | null
@@ -205,6 +206,7 @@ export type Database = {
         }
         ComputedFields: never
         Insert: {
+          analysis?: Json | null
           articulation_tip: string
           challenge_category: string
           confusable_alternative?: string | null
@@ -216,6 +218,7 @@ export type Database = {
           word_or_phrase: string
         }
         Update: {
+          analysis?: Json | null
           articulation_tip?: string
           challenge_category?: string
           confusable_alternative?: string | null

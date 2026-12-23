@@ -122,7 +122,7 @@ export async function fetchDueCount(): Promise<number> {
 // Library list (light columns)
 // ---------------------------------------------------------------------------
 
-export const LIBRARY_LIST_COLUMNS = [
+const LIBRARY_LIST_BASE_COLUMNS = [
   "id",
   "word",
   "ipa",
@@ -142,20 +142,37 @@ export const LIBRARY_LIST_COLUMNS = [
   "fsrs_step",
   "fsrs_last_review",
   "repetitions",
-].join(", ");
+] as const;
+
+// `source_type` distinguishes Pronunciation-sourced AI IPA suggestions in the
+// list. It is optional on older databases and falls back below.
+export const LIBRARY_LIST_COLUMNS = [...LIBRARY_LIST_BASE_COLUMNS, "source_type"].join(", ");
+const LIBRARY_LIST_FALLBACK_COLUMNS = LIBRARY_LIST_BASE_COLUMNS.join(", ");
 
 export async function fetchLibraryCards(): Promise<CardRow[]> {
   // Supabase caps a single response at 1000 rows, so page through until the
   // library is fully loaded instead of silently showing only the newest 500.
   const PAGE_SIZE = 500;
   const rows: CardRow[] = [];
+  let columns = LIBRARY_LIST_COLUMNS;
   for (let from = 0; ; from += PAGE_SIZE) {
-    const { data, error } = await supabase
+    let result = await supabase
       .from("cards")
-      .select(LIBRARY_LIST_COLUMNS)
+      .select(columns)
       .order("created_at", { ascending: false })
       .order("id", { ascending: true })
       .range(from, from + PAGE_SIZE - 1);
+    if (result.error && isMissingColumnError(result.error)) {
+      // Provenance column not migrated yet: keep the Library readable.
+      columns = LIBRARY_LIST_FALLBACK_COLUMNS;
+      result = await supabase
+        .from("cards")
+        .select(columns)
+        .order("created_at", { ascending: false })
+        .order("id", { ascending: true })
+        .range(from, from + PAGE_SIZE - 1);
+    }
+    const { data, error } = result;
     if (error) throw error;
     const page = (data ?? []) as unknown as CardRow[];
     rows.push(...page);
@@ -185,6 +202,7 @@ export function toLibraryListRow(card: CardRow): CardRow {
     fsrs_step: card.fsrs_step ?? null,
     fsrs_last_review: card.fsrs_last_review ?? null,
     repetitions: card.repetitions ?? 0,
+    source_type: card.source_type ?? null,
   };
 }
 

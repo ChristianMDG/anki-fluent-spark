@@ -35,6 +35,12 @@ export interface SpeechRecognitionLike extends EventTarget {
   onstart: (() => void) | null;
 }
 
+export interface SpeakEnglishCallbacks {
+  onStart?: () => void;
+  onEnd?: () => void;
+  onError?: (message: string) => void;
+}
+
 export function getSpeechRecognitionCtor(): (new () => SpeechRecognitionLike) | null {
   if (typeof window === "undefined") return null;
   const w = window as unknown as {
@@ -44,12 +50,56 @@ export function getSpeechRecognitionCtor(): (new () => SpeechRecognitionLike) | 
   return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
 }
 
-/** Speak an English word/sentence with the browser voice (no-op on the server). */
-export function speakEnglish(text: string, rate = 0.9): void {
-  if (typeof window === "undefined" || !window.speechSynthesis || !text.trim()) return;
+export function isSpeechSynthesisSupported(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.speechSynthesis !== "undefined" &&
+    typeof SpeechSynthesisUtterance !== "undefined"
+  );
+}
+
+/** Stop any speech currently being spoken by the browser voice. */
+export function stopEnglishSpeech(): void {
+  if (typeof window === "undefined" || !window.speechSynthesis) return;
+  window.speechSynthesis.cancel();
+}
+
+/**
+ * Speak an English word/sentence with the browser voice (no-op on the server).
+ * Returns the utterance so callers can track playback, or null when unavailable.
+ */
+export function speakEnglish(
+  text: string,
+  rate = 0.9,
+  callbacks: SpeakEnglishCallbacks = {},
+): SpeechSynthesisUtterance | null {
+  if (
+    typeof window === "undefined" ||
+    !window.speechSynthesis ||
+    typeof SpeechSynthesisUtterance === "undefined" ||
+    !text.trim()
+  ) {
+    return null;
+  }
   const utterance = new SpeechSynthesisUtterance(text);
   utterance.lang = "en-US";
   utterance.rate = rate;
+  if (callbacks.onStart) utterance.onstart = () => callbacks.onStart?.();
+  if (callbacks.onEnd) utterance.onend = () => callbacks.onEnd?.();
+  if (callbacks.onError) {
+    utterance.onerror = (event) => {
+      if (event.error === "interrupted" || event.error === "canceled") {
+        callbacks.onEnd?.();
+        return;
+      }
+      callbacks.onError?.(
+        event.error === "not-allowed"
+          ? "Speech playback was blocked by your browser. Try again."
+          : "Speech playback failed in this browser.",
+      );
+    };
+  }
   window.speechSynthesis.cancel();
   window.speechSynthesis.speak(utterance);
+  return utterance;
 }

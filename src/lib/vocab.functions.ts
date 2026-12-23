@@ -1,9 +1,35 @@
 import { createServerFn } from "@tanstack/react-start";
+import type { SupabaseClient } from "@supabase/supabase-js";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { z } from "zod";
 import type { CardSourceType } from "@/components/VocabCard";
+import type { Database, Json } from "@/integrations/supabase/types";
+import {
+  AI_CONFIG_ERROR_MESSAGE,
+  AI_INVALID_RESPONSE_MESSAGE,
+  AI_TIMEOUT_MESSAGE,
+  aiErrorMessageForNetworkFailure,
+  aiErrorMessageForStatus,
+} from "./ai-errors";
 import { parseCard } from "./parse-card";
 import { isMissingColumnError } from "./postgrest-errors";
+import {
+  PRONUNCIATION_ANALYSIS_SYSTEM,
+  normalizePronunciationKey,
+  parsePronunciationAnalysis,
+} from "./pronunciation-analysis";
+import {
+  getCachedPronunciationAnalysis,
+  persistPronunciationAnalysis,
+  type PronunciationCacheRecord,
+  type PronunciationCacheStore,
+} from "./pronunciation-cache";
+import {
+  buildCardUserMessage,
+  findPronunciationAnalysisForCard,
+  resolveCardIpa,
+  type PronunciationAnalysisProvider,
+} from "./pronunciation-library";
 
 export interface FullLesson {
   explanation: string;
@@ -85,9 +111,11 @@ const LESSON_SYSTEM = `You are an experienced English teacher creating immersive
 
 Generate: 3-4 synonyms, 2-3 antonyms, 2 relatedIdioms, 2-3 commonMistakes, 4-5 collocations, a natural 6-8 line alternating dialogue, a coherent readingPassage, 2 speakingPrompts, 2 quiz questions. Everything in English only, zero French.`;
 
+const AI_REQUEST_TIMEOUT_MS = 25_000;
+
 async function callAI(system: string, user: string, jsonMode = false): Promise<string> {
   const apiKey = process.env.LOVABLE_API_KEY;
-  if (!apiKey) throw new Error("LOVABLE_API_KEY is not configured");
+  if (!apiKey) throw new Error(AI_CONFIG_ERROR_MESSAGE);
   const body: Record<string, unknown> = {
     model: AI_MODEL,
     messages: [
@@ -97,22 +125,106 @@ async function callAI(system: string, user: string, jsonMode = false): Promise<s
   };
   if (jsonMode) body.response_format = { type: "json_object" };
 
-  const res = await fetch(AI_URL, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(body),
-  });
-  if (!res.ok) {
-    const t = await res.text();
-    throw new Error(`AI Gateway ${res.status}: ${t.slice(0, 300)}`);
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), AI_REQUEST_TIMEOUT_MS);
+  try {
+    let res: Response;
+    try {
+      res = await fetch(AI_URL, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      });
+    } catch (error) {
+      if (controller.signal.aborted) throw new Error(AI_TIMEOUT_MESSAGE);
+      throw new Error(aiErrorMessageForNetworkFailure(error));
+    }
+
+    if (!res.ok) {
+      // Do not forward provider bodies: they may contain internal details.
+      await res.text().catch(() => "");
+      throw new Error(aiErrorMessageForStatus(res.status));
+    }
+
+    let json: { choices?: { message?: { content?: unknown } }[] };
+    try {
+      json = (await res.json()) as typeof json;
+    } catch {
+      if (controller.signal.aborted) throw new Error(AI_TIMEOUT_MESSAGE);
+      throw new Error(AI_INVALID_RESPONSE_MESSAGE);
+    }
+
+    const content = json.choices?.[0]?.message?.content;
+    if (typeof content !== "string" || !content.trim()) {
+      throw new Error(AI_INVALID_RESPONSE_MESSAGE);
+    }
+    return content;
+  } finally {
+    clearTimeout(timeout);
   }
-  const json = (await res.json()) as {
-    choices?: { message?: { content?: string } }[];
+}
+
+function createPronunciationCacheStore(
+  supabase: SupabaseClient<Database>,
+): PronunciationCacheStore {
+  return {
+    async findExact(uid, key) {
+      const { data: row, error } = await supabase
+        .from("custom_pronunciation_items")
+        .select(
+          "id, word_or_phrase, ipa, challenge_category, articulation_tip, confusable_alternative, stress_note, analysis",
+        )
+        .eq("user_id", uid)
+        .eq("word_or_phrase", key)
+        .limit(1)
+        .maybeSingle();
+      return {
+        data: (row as PronunciationCacheRecord | null) ?? null,
+        error,
+      };
+    },
+    async listUserKeys(uid) {
+      const { data: rows, error } = await supabase
+        .from("custom_pronunciation_items")
+        .select("id, word_or_phrase")
+        .eq("user_id", uid);
+      return { data: rows ?? null, error };
+    },
+    async getById(uid, id) {
+      const { data: row, error } = await supabase
+        .from("custom_pronunciation_items")
+        .select(
+          "id, word_or_phrase, ipa, challenge_category, articulation_tip, confusable_alternative, stress_note, analysis",
+        )
+        .eq("user_id", uid)
+        .eq("id", id)
+        .maybeSingle();
+      return {
+        data: (row as PronunciationCacheRecord | null) ?? null,
+        error,
+      };
+    },
+    async insert(payload) {
+      const { data: row, error } = await supabase
+        .from("custom_pronunciation_items")
+        .insert({ ...payload, analysis: payload.analysis as Json })
+        .select("id")
+        .single();
+      return { data: row ?? null, error };
+    },
+    async updateById(uid, id, payload) {
+      const { error } = await supabase
+        .from("custom_pronunciation_items")
+        .update({ ...payload, analysis: payload.analysis as Json })
+        .eq("user_id", uid)
+        .eq("id", id);
+      return { error };
+    },
   };
-  return json.choices?.[0]?.message?.content ?? "";
 }
 
 // ---------- Generate Card ----------
@@ -140,18 +252,47 @@ export const generateVocabCard = createServerFn({ method: "POST" })
   )
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
-    const userMsg = data.level
-      ? `Mot : ${data.word}\nNiveau visé : ${data.level}`
-      : `Mot : ${data.word}`;
+
+    // Reuse the existing structured pronunciation analysis when the card comes
+    // from Pronunciation. The provider isolates card generation from the cache
+    // internals; failures fall back to the normal card-AI IPA path.
+    const pronunciationProvider: PronunciationAnalysisProvider = {
+      async lookup(word) {
+        const cached = await getCachedPronunciationAnalysis(
+          createPronunciationCacheStore(supabase),
+          userId,
+          normalizePronunciationKey(word),
+          word,
+        );
+        return { analysis: cached.analysis, error: cached.error };
+      },
+    };
+    const reusedPronunciation = await findPronunciationAnalysisForCard(
+      pronunciationProvider,
+      data.sourceType,
+      data.word,
+    );
+    if (reusedPronunciation.error) {
+      console.warn(
+        "[pronunciation-card] lookup failed",
+        reusedPronunciation.error.code ?? "unknown",
+      );
+    }
+
+    const userMsg = buildCardUserMessage(data.word, data.level, reusedPronunciation.analysis);
     const raw = await callAI(CARD_SYSTEM, userMsg);
     const parsed = parseCard(raw);
     if (!parsed.word) parsed.word = data.word;
     if (data.level && !parsed.level) parsed.level = data.level;
+    const ipa = resolveCardIpa({
+      cardAiIpa: parsed.ipa,
+      pronunciationAnalysis: reusedPronunciation.analysis,
+    });
 
     const cardRow = {
       user_id: userId,
       word: parsed.word,
-      ipa: parsed.ipa,
+      ipa: ipa.ipa,
       pos: parsed.pos,
       level: parsed.level,
       definition: parsed.definition,
@@ -236,111 +377,39 @@ export const generateFullLesson = createServerFn({ method: "POST" })
 
 // ---------- Analyse Pronunciation Challenge ----------
 
-const PRONUNCIATION_ANALYSIS_SYSTEM = `You are a linguistics expert and English pronunciation coach specialising in French-speaker challenges. Given an English word or expression, return a JSON object with EXACTLY these fields and NO other text:
-
-{
-  "ipa": "/phonetic transcription using IPA symbols/",
-  "challengeCategory": "one of: th_sounds | vowels | english_r | h_sounds | w_vs_v | word_stress | consonant_cluster | other",
-  "articulationTip": "1-2 concrete sentences explaining how to produce the hardest sound(s) correctly — physical placement of tongue/lips/jaw — written for a French speaker",
-  "confusableAlternative": "the exact English word or short phrase a French speaker would most likely mispronounce this as, or null if no plausible confusable exists",
-  "stressNote": "brief note on syllable stress pattern and rhythm if stress is a notable challenge for this word, or null if not applicable"
-}
-
-Rules:
-- Respond ONLY with valid JSON, no markdown, no preamble.
-- All text in English only.
-- confusableAlternative MUST be null (not an empty string) when you are not confident of a real, linguistically plausible confusable pair.
-- stressNote MUST be null for monosyllabic words or when stress is not a significant challenge.
-- challengeCategory should reflect the PRIMARY phonetic challenge, not secondary ones.`;
-
-export interface PronunciationAnalysis {
-  ipa: string;
-  challengeCategory: string;
-  articulationTip: string;
-  confusableAlternative: string | null;
-  stressNote: string | null;
-}
-
 export const analyzePronunciationChallenge = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((d: { wordOrPhrase: string }) =>
     z.object({ wordOrPhrase: z.string().trim().min(1).max(120) }).parse(d),
   )
-  .handler(async ({ data, context }): Promise<PronunciationAnalysis> => {
+  .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
     const word = data.wordOrPhrase.trim();
+    const cacheKey = normalizePronunciationKey(word);
+    const store = createPronunciationCacheStore(supabase);
 
-    // --- Cache check ---
-    const { data: cached } = await supabase
-      .from("custom_pronunciation_items")
-      .select("ipa, challenge_category, articulation_tip, confusable_alternative, stress_note")
-      .eq("user_id", userId)
-      .ilike("word_or_phrase", word)
-      .maybeSingle();
-
-    if (cached) {
-      return {
-        ipa: cached.ipa,
-        challengeCategory: cached.challenge_category,
-        articulationTip: cached.articulation_tip,
-        confusableAlternative: cached.confusable_alternative,
-        stressNote: cached.stress_note,
-      };
+    // --- Cache check (canonical normalized key, no ILIKE wildcards) ---
+    const cached = await getCachedPronunciationAnalysis(store, userId, cacheKey, word);
+    if (cached.analysis) return cached.analysis;
+    if (cached.error) {
+      console.warn("[pronunciation-cache] read failed", cached.error.code ?? "unknown");
     }
 
     // --- AI call ---
     const raw = await callAI(PRONUNCIATION_ANALYSIS_SYSTEM, `Word or expression: ${word}`, true);
+    const analysis = parsePronunciationAnalysis(raw, word);
 
-    let analysis: PronunciationAnalysis;
-    try {
-      const parsed = JSON.parse(raw) as {
-        ipa?: unknown;
-        challengeCategory?: unknown;
-        articulationTip?: unknown;
-        confusableAlternative?: unknown;
-        stressNote?: unknown;
-      };
-
-      // Validate shape — never trust raw AI output
-      if (
-        typeof parsed.ipa !== "string" ||
-        typeof parsed.challengeCategory !== "string" ||
-        typeof parsed.articulationTip !== "string"
-      ) {
-        throw new Error("AI returned invalid shape");
-      }
-
-      analysis = {
-        ipa: parsed.ipa,
-        challengeCategory: parsed.challengeCategory,
-        articulationTip: parsed.articulationTip,
-        confusableAlternative:
-          typeof parsed.confusableAlternative === "string" &&
-          parsed.confusableAlternative.length > 0
-            ? parsed.confusableAlternative
-            : null,
-        stressNote:
-          typeof parsed.stressNote === "string" && parsed.stressNote.length > 0
-            ? parsed.stressNote
-            : null,
-      };
-    } catch {
-      throw new Error("Failed to parse pronunciation analysis from AI.");
-    }
-
-    // --- Persist (upsert on unique index) ---
-    await supabase.from("custom_pronunciation_items").upsert(
-      {
-        user_id: userId,
-        word_or_phrase: word,
-        ipa: analysis.ipa,
-        challenge_category: analysis.challengeCategory,
-        articulation_tip: analysis.articulationTip,
-        confusable_alternative: analysis.confusableAlternative,
-        stress_note: analysis.stressNote,
-      },
-      { onConflict: "user_id,word_or_phrase" },
+    // --- Persist without assuming a specific unique-index definition ---
+    const persistError = await persistPronunciationAnalysis(
+      store,
+      userId,
+      cacheKey,
+      analysis,
+      cached.rowId,
     );
+    if (persistError) {
+      console.warn("[pronunciation-cache] save failed", persistError.code ?? "unknown");
+    }
 
     return analysis;
   });

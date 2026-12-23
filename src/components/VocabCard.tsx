@@ -34,6 +34,7 @@ import {
 import type { MasteryAssessment } from "@/lib/mastery";
 import { MasteryStageBadge, MasteryStepBar } from "./MasteryProgress";
 import { speakEnglish } from "@/lib/speech";
+import { AI_IPA_SUGGESTION_LABEL, isAiSuggestedCardIpa } from "@/lib/pronunciation-library";
 import { FullLessonModal } from "./FullLessonModal";
 import { EditCardDialog } from "./EditCardDialog";
 import { confirmDialog } from "@/components/ConfirmDialog";
@@ -142,6 +143,7 @@ function VocabCardComponent({
   const displayWord = detailCard.word;
   const displayLevel = detailCard.level;
   const displayIpa = detailCard.ipa;
+  const displayIpaIsAiSuggestion = Boolean(displayIpa) && isAiSuggestedCardIpa(detailCard);
   const displayPos = detailCard.pos;
   const lifecycleStatus = getCardLibraryStatus(detailCard, assessment ?? undefined);
   const nextReviewLabel = getNextReviewLabel(detailCard);
@@ -337,7 +339,19 @@ function VocabCardComponent({
                   {displayWord}
                 </h2>
                 <div className="flex items-center justify-center gap-2 text-xs text-muted-foreground mt-2">
-                  {displayIpa && <span className="font-mono">{displayIpa}</span>}
+                  {displayIpa && (
+                    <span className="flex items-center gap-1.5">
+                      <span className="font-mono">{displayIpa}</span>
+                      {displayIpaIsAiSuggestion && (
+                        <span
+                          title={AI_IPA_SUGGESTION_LABEL}
+                          className="label-mono text-[8px] tracking-[0.12em] text-amber-300/80 border border-amber-400/30 rounded px-1 py-0.5"
+                        >
+                          AI suggestion
+                        </span>
+                      )}
+                    </span>
+                  )}
                   {displayPos && <span>· {displayPos}</span>}
                 </div>
                 {assessment && (
@@ -713,6 +727,7 @@ function VocabCardComponent({
           cardId={card.id}
           word={displayWord}
           ipa={displayIpa ?? ""}
+          ipaIsAiSuggestion={displayIpaIsAiSuggestion}
           level={displayLevel ?? ""}
           initialNeedsReview={needsReview}
           onReviewChange={setNeedsReview}

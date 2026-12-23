@@ -7,6 +7,7 @@ import { generateFullLesson, type FullLesson } from "@/lib/vocab.functions";
 import { setCardNeedsReview } from "@/lib/queries";
 import { invalidateReviewBadges, patchLibraryCardCache } from "@/lib/card-cache";
 import { speakEnglish } from "@/lib/speech";
+import { AI_IPA_SUGGESTION_LABEL } from "@/lib/pronunciation-library";
 import { useDialogA11y } from "@/hooks/use-dialog-a11y";
 import { toast } from "sonner";
 
@@ -14,6 +15,7 @@ interface Props {
   cardId: string;
   word: string;
   ipa: string;
+  ipaIsAiSuggestion?: boolean;
   level: string;
   initialNeedsReview?: boolean;
   onReviewChange?: (v: boolean) => void;
@@ -38,6 +40,7 @@ export function FullLessonModal({
   cardId,
   word,
   ipa,
+  ipaIsAiSuggestion = false,
   level,
   initialNeedsReview,
   onReviewChange,
@@ -156,8 +159,16 @@ export function FullLessonModal({
                 </button>
               )}
             </div>
-            <div className="text-xs text-muted-foreground mt-0.5 flex gap-2">
+            <div className="text-xs text-muted-foreground mt-0.5 flex gap-2 items-center">
               {ipa && <span className="font-mono">{ipa}</span>}
+              {ipa && ipaIsAiSuggestion && (
+                <span
+                  title={AI_IPA_SUGGESTION_LABEL}
+                  className="label-mono text-[8px] tracking-[0.12em] text-amber-300/80 border border-amber-400/30 rounded px-1 py-0.5"
+                >
+                  AI suggestion
+                </span>
+              )}
               {level && <span className="label-mono text-[color:var(--color-gold)]">{level}</span>}
             </div>
           </div>
