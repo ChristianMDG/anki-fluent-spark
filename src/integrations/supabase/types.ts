@@ -643,6 +643,60 @@ export type Database = {
         }
         Relationships: []
       }
+      review_logs: {
+        Row: {
+          card_id: string
+          difficulty_after: number | null
+          duration_ms: number | null
+          evidence_type: string
+          grade: string
+          id: string
+          is_new_card: boolean
+          previous_state: string | null
+          reviewed_at: string
+          stability_after: number | null
+          state_after: string | null
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          card_id: string
+          difficulty_after?: number | null
+          duration_ms?: number | null
+          evidence_type?: string
+          grade: string
+          id?: string
+          is_new_card?: boolean
+          previous_state?: string | null
+          reviewed_at?: string
+          stability_after?: number | null
+          state_after?: string | null
+          user_id: string
+        }
+        Update: {
+          card_id?: string
+          difficulty_after?: number | null
+          duration_ms?: number | null
+          evidence_type?: string
+          grade?: string
+          id?: string
+          is_new_card?: boolean
+          previous_state?: string | null
+          reviewed_at?: string
+          stability_after?: number | null
+          state_after?: string | null
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "review_logs_card_id_fkey"
+            columns: ["card_id"]
+            isOneToOne: false
+            referencedRelation: "cards"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       shadowing_notes: {
         Row: {
           card_id: string | null
@@ -738,52 +792,6 @@ export type Database = {
         }
         Relationships: []
       }
-      review_logs: {
-        Row: {
-          card_id: string
-          difficulty_after: number | null
-          duration_ms: number | null
-          evidence_type: string
-          grade: string
-          id: string
-          is_new_card: boolean
-          previous_state: string | null
-          reviewed_at: string
-          stability_after: number | null
-          state_after: string | null
-          user_id: string
-        }
-        ComputedFields: never
-        Insert: {
-          card_id: string
-          difficulty_after?: number | null
-          duration_ms?: number | null
-          evidence_type?: string
-          grade: string
-          id?: string
-          is_new_card?: boolean
-          previous_state?: string | null
-          reviewed_at?: string
-          stability_after?: number | null
-          state_after?: string | null
-          user_id: string
-        }
-        Update: {
-          card_id?: string
-          difficulty_after?: number | null
-          duration_ms?: number | null
-          evidence_type?: string
-          grade?: string
-          id?: string
-          is_new_card?: boolean
-          previous_state?: string | null
-          reviewed_at?: string
-          stability_after?: number | null
-          state_after?: string | null
-          user_id?: string
-        }
-        Relationships: []
-      }
       vocabulary_practice_events: {
         Row: {
           activity: string
@@ -793,7 +801,7 @@ export type Database = {
           direction: string | null
           duration_ms: number | null
           evaluator: string
-          feedback: Json
+          feedback: NonNullable<Json>
           id: string
           outcome: string
           prompt: string | null
@@ -809,7 +817,7 @@ export type Database = {
           direction?: string | null
           duration_ms?: number | null
           evaluator?: string
-          feedback?: Json
+          feedback?: NonNullable<Json>
           id?: string
           outcome: string
           prompt?: string | null
@@ -824,14 +832,22 @@ export type Database = {
           direction?: string | null
           duration_ms?: number | null
           evaluator?: string
-          feedback?: Json
+          feedback?: NonNullable<Json>
           id?: string
           outcome?: string
           prompt?: string | null
           response?: string | null
           user_id?: string
         }
-        Relationships: []
+        Relationships: [
+          {
+            foreignKeyName: "vocabulary_practice_events_card_id_fkey"
+            columns: ["card_id"]
+            isOneToOne: false
+            referencedRelation: "cards"
+            referencedColumns: ["id"]
+          },
+        ]
       }
       vocabulary_recommendation_events: {
         Row: {
@@ -856,7 +872,15 @@ export type Database = {
           recommendation_id?: string
           user_id?: string
         }
-        Relationships: []
+        Relationships: [
+          {
+            foreignKeyName: "vocabulary_recommendation_events_recommendation_id_fkey"
+            columns: ["recommendation_id"]
+            isOneToOne: false
+            referencedRelation: "vocabulary_recommendations"
+            referencedColumns: ["id"]
+          },
+        ]
       }
       vocabulary_recommendations: {
         Row: {
@@ -878,7 +902,7 @@ export type Database = {
           related_words: string[]
           saved_at: string | null
           score: number
-          score_breakdown: Json
+          score_breakdown: NonNullable<Json>
           skipped_at: string | null
           speaking_usefulness: number
           status: string
@@ -909,7 +933,7 @@ export type Database = {
           related_words?: string[]
           saved_at?: string | null
           score?: number
-          score_breakdown?: Json
+          score_breakdown?: NonNullable<Json>
           skipped_at?: string | null
           speaking_usefulness?: number
           status?: string
@@ -939,7 +963,7 @@ export type Database = {
           related_words?: string[]
           saved_at?: string | null
           score?: number
-          score_breakdown?: Json
+          score_breakdown?: NonNullable<Json>
           skipped_at?: string | null
           speaking_usefulness?: number
           status?: string
@@ -950,7 +974,15 @@ export type Database = {
           utility?: number
           word?: string
         }
-        Relationships: []
+        Relationships: [
+          {
+            foreignKeyName: "vocabulary_recommendations_card_id_fkey"
+            columns: ["card_id"]
+            isOneToOne: false
+            referencedRelation: "cards"
+            referencedColumns: ["id"]
+          },
+        ]
       }
       vocabulary_usage_events: {
         Row: {
@@ -978,7 +1010,15 @@ export type Database = {
           used_at?: string
           user_id?: string
         }
-        Relationships: []
+        Relationships: [
+          {
+            foreignKeyName: "vocabulary_usage_events_card_id_fkey"
+            columns: ["card_id"]
+            isOneToOne: false
+            referencedRelation: "cards"
+            referencedColumns: ["id"]
+          },
+        ]
       }
     }
     Views: {
