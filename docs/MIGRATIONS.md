@@ -73,6 +73,7 @@ The two directories are **not** equivalent histories in the same order.
 | Card provenance columns/check | `0005`, `0006`: `source_type`, `source_ref`, `source_context`, check constraint | Not present |
 | Recommendations / review logs / usage events / mastery evidence | `0006`, `0007`: created | Not present |
 | `pronunciation_progress` | Not present | `20260920000000`: created (currently unused by the app) |
+| `pronunciation_practice_sessions` | `0009`: created (Mission 10.11 practice sessions only) | Not present (new Drizzle-only table) |
 | `reading_preferences`, `reading_bookmarks` | `0001` creates them | `20260919220000` also creates them |
 | Mission 08 structured cache | `0008`: adds `analysis jsonb` | `20260920040000`: mirrored identical migration |
 
@@ -101,6 +102,20 @@ Consequences for application code:
 - The migration must be applied **before** deploying application code that
   selects `analysis` (cache read and Pronunciation recent-items query).
   Existing rows gain a `NULL` column; no data is rewritten or deleted.
+
+### Mission 10.11 pronunciation history
+
+- Drizzle migration `0009_pronunciation_practice_sessions` adds the authoritative
+  `public.pronunciation_practice_sessions` table (one row per completed recorded
+  take), unique `(user_id, client_event_id)` for idempotent retries, indexes, and
+  owner-only RLS SELECT/INSERT policies.
+- The legacy `pronunciation_progress` table from `supabase/migrations` is still
+  not part of the applied Drizzle history and is not reused: its category-level
+  counters cannot represent per-word session history and would require an
+  unverified legacy table. Do not apply the Supabase history to create it.
+- Apply `0009` before deploying code that saves or loads pronunciation history.
+  The UI reports a migration error until the table exists; existing Library and
+  Pronunciation analysis/practice screens keep working.
 
 ## 5. Checklist for the next schema change
 

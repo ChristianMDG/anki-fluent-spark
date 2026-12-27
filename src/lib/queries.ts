@@ -3,6 +3,7 @@ import type { CardRow } from "@/components/VocabCard";
 import { computeDayStreak, toDayKey } from "@/lib/day-key";
 import { isCardDue, startLearningPatch, type CardContentPatch } from "./library";
 import { isMissingColumnError } from "./postgrest-errors";
+import { buildCardWordLookupPattern, findMatchingCard, normalizeCardWordKey } from "./card-dedup";
 
 /**
  * PostgREST filter for cards that have entered the review system: either a
@@ -242,23 +243,17 @@ export async function fetchCardDetail(cardId: string): Promise<Partial<CardRow>>
 // Card mutations (single data-access point shared by Library, Quick add, Lesson)
 // ---------------------------------------------------------------------------
 
-function escapeLikePattern(value: string): string {
-  return value.replace(/[\\%_]/g, "\\$&");
-}
-
-/** Case-insensitive exact word lookup used to avoid paying for duplicate AI cards. */
+/**
+ * Case-insensitive, Unicode/whitespace/apostrophe-tolerant exact word lookup
+ * used to avoid paying for duplicate AI cards. ILIKE only narrows candidates;
+ * the canonical comparison confirms the match in JS.
+ */
 export async function findExistingCardByWord(word: string): Promise<CardRow | null> {
-  const normalized = word.trim().toLowerCase();
-  if (!normalized) return null;
-  const { data, error } = await supabase
-    .from("cards")
-    .select("*")
-    .ilike("word", escapeLikePattern(normalized))
-    .limit(10);
+  if (!normalizeCardWordKey(word)) return null;
+  const pattern = buildCardWordLookupPattern(word);
+  const { data, error } = await supabase.from("cards").select("*").ilike("word", pattern).limit(50);
   if (error) throw error;
-  return (
-    ((data ?? []) as CardRow[]).find((c) => c.word.trim().toLowerCase() === normalized) ?? null
-  );
+  return findMatchingCard((data ?? []) as CardRow[], word);
 }
 
 function assertNoError(error: { message: string } | null, fallback: string): void {

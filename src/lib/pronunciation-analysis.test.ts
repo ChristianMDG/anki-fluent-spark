@@ -29,6 +29,7 @@ function rawResponse(overrides: Record<string, unknown> = {}): string {
       tongue: "Tongue slightly back and high for /iː/.",
       lips: "Lips relaxed, not tightly rounded.",
       jaw: null,
+      airflow: "Continuous airflow through the mouth, with voicing.",
     },
     frenchSpeakerDifficulties: ["Confusing present /riːd/ with past /rɛd/."],
     confusableAlternative: "lead",
@@ -52,6 +53,7 @@ describe("AI pronunciation analysis validation", () => {
     assert.deepEqual(analysis.syllables, ["read"]);
     assert.equal(analysis.placement.tongue, "Tongue slightly back and high for /iː/.");
     assert.equal(analysis.placement.jaw, null);
+    assert.equal(analysis.placement.airflow, "Continuous airflow through the mouth, with voicing.");
     assert.equal(analysis.confusableAlternative, "lead");
     assert.match(analysis.ambiguityNote ?? "", /present tense/);
     assert.match(analysis.uncertaintyNote ?? "", /homograph/);
@@ -79,7 +81,12 @@ describe("AI pronunciation analysis validation", () => {
     assert.deepEqual(analysis.syllables, []);
     assert.equal(analysis.stressSuggestion, null);
     assert.equal(analysis.articulationExplanation, "Put the tongue tip gently between the teeth.");
-    assert.deepEqual(analysis.placement, { tongue: null, lips: null, jaw: null });
+    assert.deepEqual(analysis.placement, {
+      tongue: null,
+      lips: null,
+      jaw: null,
+      airflow: null,
+    });
     assert.equal(analysis.confusableAlternative, null);
     assert.equal(analysis.contrastNote, null);
     assert.equal(analysis.practiceSentence, null);

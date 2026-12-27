@@ -528,6 +528,58 @@ export type Database = {
           },
         ]
       }
+      pronunciation_practice_sessions: {
+        Row: {
+          activity: string
+          ai_suggestion_available: boolean
+          ai_suggestion_ipa: string | null
+          client_event_id: string
+          grammatical_variant: string | null
+          id: string
+          lexical_outcome: string
+          practiced_at: string
+          reference_source: string | null
+          reference_status: string | null
+          selected_accent: string | null
+          sense: string | null
+          user_id: string
+          word: string
+        }
+        ComputedFields: never
+        Insert: {
+          activity?: string
+          ai_suggestion_available?: boolean
+          ai_suggestion_ipa?: string | null
+          client_event_id: string
+          grammatical_variant?: string | null
+          id?: string
+          lexical_outcome: string
+          practiced_at?: string
+          reference_source?: string | null
+          reference_status?: string | null
+          selected_accent?: string | null
+          sense?: string | null
+          user_id: string
+          word: string
+        }
+        Update: {
+          activity?: string
+          ai_suggestion_available?: boolean
+          ai_suggestion_ipa?: string | null
+          client_event_id?: string
+          grammatical_variant?: string | null
+          id?: string
+          lexical_outcome?: string
+          practiced_at?: string
+          reference_source?: string | null
+          reference_status?: string | null
+          selected_accent?: string | null
+          sense?: string | null
+          user_id?: string
+          word?: string
+        }
+        Relationships: []
+      }
       pronunciation_progress: {
         Row: {
           category: string

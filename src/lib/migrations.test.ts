@@ -52,11 +52,12 @@ describe("Migration pipeline coherence", () => {
     });
   });
 
-  test("mission 08 analysis migration is last in drizzle and chronologically after legacy items", () => {
-    const last = journal.entries.at(-1);
-    assert.ok(last);
-    assert.equal(last.idx, 8);
-    assert.equal(last.tag, "0008_custom_pronunciation_analysis");
+  test("mission 08 analysis migration remains in drizzle and chronologically after legacy items", () => {
+    const mission08 = journal.entries.find(
+      (entry) => entry.tag === "0008_custom_pronunciation_analysis",
+    );
+    assert.ok(mission08);
+    assert.equal(mission08.idx, 8);
     assert.ok(drizzleFiles.includes("0008_custom_pronunciation_analysis.sql"));
 
     const supabaseAnalysis = supabaseFiles.filter((file) => file.includes("analysis"));
@@ -91,6 +92,58 @@ describe("Migration pipeline coherence", () => {
     assert.equal(snapshot8.version, "7");
     assert.equal(snapshot8.prevId, snapshot7.id);
     assert.notEqual(snapshot8.id, snapshot8.prevId);
+  });
+
+  test("mission 10.11 pronunciation practice sessions migration is additive and owner-scoped", () => {
+    const last = journal.entries.at(-1);
+    assert.ok(last);
+    assert.equal(last.idx, 9);
+    assert.equal(last.tag, "0009_pronunciation_practice_sessions");
+    const file = "0009_pronunciation_practice_sessions.sql";
+    assert.ok(drizzleFiles.includes(file));
+    const sql = read(`drizzle/migrations/${file}`);
+
+    assert.match(sql, /CREATE TABLE IF NOT EXISTS public\.pronunciation_practice_sessions/i);
+    assert.match(sql, /user_id uuid NOT NULL REFERENCES auth\.users\(id\) ON DELETE CASCADE/i);
+    assert.match(sql, /client_event_id text NOT NULL/i);
+    assert.match(
+      sql,
+      /CREATE UNIQUE INDEX IF NOT EXISTS pronunciation_practice_sessions_user_event_idx\s+ON public\.pronunciation_practice_sessions \(user_id, client_event_id\)/i,
+    );
+    assert.match(
+      sql,
+      /lexical_outcome text NOT NULL\s+CHECK \([^;]*'recognized_correctly'[^;]*'recognized_differently'[^;]*'inconclusive'[^;]*'unavailable'/is,
+    );
+    assert.doesNotMatch(sql, /\bDROP\s+TABLE\b|\bDELETE\s+FROM\b|\bTRUNCATE\b/i);
+    assert.doesNotMatch(sql, /\b(audio_blob|audio_url|recording_url|audio_data)\b/i);
+
+    assert.match(
+      sql,
+      /GRANT SELECT, INSERT ON public\.pronunciation_practice_sessions TO authenticated/i,
+    );
+    assert.match(
+      sql,
+      /ALTER TABLE public\.pronunciation_practice_sessions ENABLE ROW LEVEL SECURITY/i,
+    );
+    assert.match(
+      sql,
+      /CREATE POLICY "Users read their own pronunciation practice sessions"\s+ON public\.pronunciation_practice_sessions FOR SELECT TO authenticated\s+USING \(auth\.uid\(\) = user_id\)/i,
+    );
+    assert.match(
+      sql,
+      /CREATE POLICY "Users insert their own pronunciation practice sessions"\s+ON public\.pronunciation_practice_sessions FOR INSERT TO authenticated\s+WITH CHECK \(auth\.uid\(\) = user_id\)/i,
+    );
+    assert.doesNotMatch(sql, /GRANT (UPDATE|DELETE)[^;]*TO authenticated/i);
+
+    const snapshot9 = JSON.parse(read("drizzle/migrations/meta/0009_snapshot.json")) as {
+      prevId: string;
+      version: string;
+    };
+    const snapshot8 = JSON.parse(read("drizzle/migrations/meta/0008_snapshot.json")) as {
+      id: string;
+    };
+    assert.equal(snapshot9.version, "7");
+    assert.equal(snapshot9.prevId, snapshot8.id);
   });
 
   test("documents the authoritative drizzle pipeline and the known unique-index divergence", () => {

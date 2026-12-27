@@ -64,6 +64,13 @@
       "when": 1798047559274,
       "tag": "0008_custom_pronunciation_analysis",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1798400000000,
+      "tag": "0009_pronunciation_practice_sessions",
+      "breakpoints": true
     }
   ]
 }

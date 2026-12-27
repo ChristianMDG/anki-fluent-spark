@@ -14,13 +14,12 @@ import {
 import { parseCard } from "./parse-card";
 import { isMissingColumnError } from "./postgrest-errors";
 import {
-  PRONUNCIATION_ANALYSIS_SYSTEM,
   normalizePronunciationKey,
-  parsePronunciationAnalysis,
+  parseCachedPronunciationAnalysis,
+  type PronunciationCoachContext,
 } from "./pronunciation-analysis";
 import {
   getCachedPronunciationAnalysis,
-  persistPronunciationAnalysis,
   type PronunciationCacheRecord,
   type PronunciationCacheStore,
 } from "./pronunciation-cache";
@@ -30,6 +29,14 @@ import {
   resolveCardIpa,
   type PronunciationAnalysisProvider,
 } from "./pronunciation-library";
+import { runPronunciationAnalysisRequest } from "./pronunciation-coach";
+import { TARGET_ACCENTS } from "./pronunciation-reference";
+import {
+  getServerPronunciationReferenceService,
+  lookupPronunciationReferenceWithService,
+} from "./pronunciation-reference-server";
+import { findMatchingCard } from "./card-dedup";
+import { isPronunciationLibrarySource, savePronunciationCard } from "./pronunciation-library-save";
 
 export interface FullLesson {
   explanation: string;
@@ -227,6 +234,71 @@ function createPronunciationCacheStore(
   };
 }
 
+const SERVER_CARD_PAGE_SIZE = 500;
+
+type ServerCardRow = Database["public"]["Tables"]["cards"]["Row"];
+
+async function findExistingCardForUser(
+  supabase: SupabaseClient<Database>,
+  userId: string,
+  word: string,
+): Promise<ServerCardRow | null> {
+  // Page through lightweight rows and compare canonical keys in JS so Unicode
+  // forms, apostrophes, multiple spaces and ILIKE metacharacters all behave
+  // consistently with the client-side check.
+  for (let from = 0; ; from += SERVER_CARD_PAGE_SIZE) {
+    const { data, error } = await supabase
+      .from("cards")
+      .select("id, word")
+      .eq("user_id", userId)
+      .order("id", { ascending: true })
+      .range(from, from + SERVER_CARD_PAGE_SIZE - 1);
+    if (error) throw new Error(error.message);
+
+    const rows = (data ?? []) as Array<{ id: string; word: string }>;
+    const match = findMatchingCard(rows, word);
+    if (match) {
+      const { data: card, error: cardError } = await supabase
+        .from("cards")
+        .select("*")
+        .eq("user_id", userId)
+        .eq("id", match.id)
+        .maybeSingle();
+      if (cardError) throw new Error(cardError.message);
+      if (card) return card;
+    }
+    if (rows.length < SERVER_CARD_PAGE_SIZE) break;
+  }
+  return null;
+}
+
+async function insertCardRow(
+  supabase: SupabaseClient<Database>,
+  payload: Record<string, unknown>,
+): Promise<ServerCardRow> {
+  let result = await supabase
+    .from("cards")
+    .insert(payload as Database["public"]["Tables"]["cards"]["Insert"])
+    .select()
+    .single();
+  if (result.error && isMissingColumnError(result.error)) {
+    // Provenance columns are optional until their migration is applied.
+    const basePayload = { ...payload };
+    delete basePayload.source_type;
+    delete basePayload.source_ref;
+    delete basePayload.source_context;
+    result = await supabase
+      .from("cards")
+      .insert(basePayload as Database["public"]["Tables"]["cards"]["Insert"])
+      .select()
+      .single();
+  }
+  const { data: inserted, error } = result;
+  if (error) throw new Error(error.message);
+  if (!inserted) throw new Error("Could not create the vocabulary card.");
+  return inserted;
+}
+
 // ---------- Generate Card ----------
 export const generateVocabCard = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
@@ -237,6 +309,7 @@ export const generateVocabCard = createServerFn({ method: "POST" })
       sourceType?: CardSourceType;
       sourceRef?: string;
       sourceContext?: string;
+      pronunciationAnalysis?: unknown;
     }) =>
       z
         .object({
@@ -247,82 +320,92 @@ export const generateVocabCard = createServerFn({ method: "POST" })
             .optional(),
           sourceRef: z.string().trim().max(300).optional(),
           sourceContext: z.string().trim().max(1000).optional(),
+          pronunciationAnalysis: z.unknown().optional(),
         })
         .parse(d),
   )
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
 
-    // Reuse the existing structured pronunciation analysis when the card comes
-    // from Pronunciation. The provider isolates card generation from the cache
-    // internals; failures fall back to the normal card-AI IPA path.
-    const pronunciationProvider: PronunciationAnalysisProvider = {
-      async lookup(word) {
-        const cached = await getCachedPronunciationAnalysis(
-          createPronunciationCacheStore(supabase),
-          userId,
-          normalizePronunciationKey(word),
-          word,
+    const buildCardPayload = async (): Promise<Record<string, unknown>> => {
+      // Reuse the existing structured pronunciation analysis when the card comes
+      // from Pronunciation. The provider isolates card generation from the cache
+      // internals; failures fall back to the normal card-AI IPA path.
+      const pronunciationProvider: PronunciationAnalysisProvider = {
+        async lookup(word) {
+          const cached = await getCachedPronunciationAnalysis(
+            createPronunciationCacheStore(supabase),
+            userId,
+            normalizePronunciationKey(word),
+            word,
+          );
+          return { analysis: cached.analysis, error: cached.error };
+        },
+      };
+      // The active Pronunciation session may carry a context-specific AI
+      // suggestion that is intentionally not written to the word-only cache.
+      // Accept it only through the same schema/provenance validation as a
+      // cached payload; invalid or promoted payloads fall back to the cache.
+      const suppliedAnalysis = isPronunciationLibrarySource(data.sourceType)
+        ? parseCachedPronunciationAnalysis(data.pronunciationAnalysis, data.word)
+        : null;
+      const reusedPronunciation = suppliedAnalysis
+        ? { analysis: suppliedAnalysis, error: null }
+        : await findPronunciationAnalysisForCard(pronunciationProvider, data.sourceType, data.word);
+      if (reusedPronunciation.error) {
+        console.warn(
+          "[pronunciation-card] lookup failed",
+          reusedPronunciation.error.code ?? "unknown",
         );
-        return { analysis: cached.analysis, error: cached.error };
-      },
+      }
+
+      const userMsg = buildCardUserMessage(data.word, data.level, reusedPronunciation.analysis);
+      const raw = await callAI(CARD_SYSTEM, userMsg);
+      const parsed = parseCard(raw);
+      if (!parsed.word) parsed.word = data.word;
+      if (data.level && !parsed.level) parsed.level = data.level;
+      const ipa = resolveCardIpa({
+        cardAiIpa: parsed.ipa,
+        pronunciationAnalysis: reusedPronunciation.analysis,
+      });
+
+      const cardRow = {
+        user_id: userId,
+        word: parsed.word,
+        ipa: ipa.ipa,
+        pos: parsed.pos,
+        level: parsed.level,
+        definition: parsed.definition,
+        french: parsed.french,
+        grammar: parsed.grammar,
+        examples: parsed.examples,
+        cloze: parsed.cloze,
+        speaking_q1: parsed.speaking_q1,
+        speaking_a1: parsed.speaking_a1,
+        speaking_q2: parsed.speaking_q2,
+        speaking_a2: parsed.speaking_a2,
+      };
+      const provenanceRow = {
+        source_type: data.sourceType ?? null,
+        source_ref: data.sourceRef || null,
+        source_context: data.sourceContext || null,
+      };
+      return { ...cardRow, ...provenanceRow };
     };
-    const reusedPronunciation = await findPronunciationAnalysisForCard(
-      pronunciationProvider,
-      data.sourceType,
-      data.word,
-    );
-    if (reusedPronunciation.error) {
-      console.warn(
-        "[pronunciation-card] lookup failed",
-        reusedPronunciation.error.code ?? "unknown",
-      );
+
+    if (isPronunciationLibrarySource(data.sourceType)) {
+      const outcome = await savePronunciationCard({
+        userId,
+        word: data.word,
+        findExistingCard: (uid, word) => findExistingCardForUser(supabase, uid, word),
+        insertCard: (_uid, payload) => insertCardRow(supabase, payload),
+        buildCardPayload,
+      });
+      return { ...outcome.card, alreadyExists: outcome.alreadyExists };
     }
 
-    const userMsg = buildCardUserMessage(data.word, data.level, reusedPronunciation.analysis);
-    const raw = await callAI(CARD_SYSTEM, userMsg);
-    const parsed = parseCard(raw);
-    if (!parsed.word) parsed.word = data.word;
-    if (data.level && !parsed.level) parsed.level = data.level;
-    const ipa = resolveCardIpa({
-      cardAiIpa: parsed.ipa,
-      pronunciationAnalysis: reusedPronunciation.analysis,
-    });
-
-    const cardRow = {
-      user_id: userId,
-      word: parsed.word,
-      ipa: ipa.ipa,
-      pos: parsed.pos,
-      level: parsed.level,
-      definition: parsed.definition,
-      french: parsed.french,
-      grammar: parsed.grammar,
-      examples: parsed.examples,
-      cloze: parsed.cloze,
-      speaking_q1: parsed.speaking_q1,
-      speaking_a1: parsed.speaking_a1,
-      speaking_q2: parsed.speaking_q2,
-      speaking_a2: parsed.speaking_a2,
-    };
-    const provenanceRow = {
-      source_type: data.sourceType ?? null,
-      source_ref: data.sourceRef || null,
-      source_context: data.sourceContext || null,
-    };
-
-    let result = await supabase
-      .from("cards")
-      .insert({ ...cardRow, ...provenanceRow })
-      .select()
-      .single();
-    if (result.error && isMissingColumnError(result.error)) {
-      // Provenance columns are optional until their migration is applied.
-      result = await supabase.from("cards").insert(cardRow).select().single();
-    }
-    const { data: inserted, error } = result;
-    if (error) throw new Error(error.message);
-    return inserted;
+    const payload = await buildCardPayload();
+    return await insertCardRow(supabase, payload);
   });
 
 // ---------- Generate Full Lesson ----------
@@ -377,39 +460,46 @@ export const generateFullLesson = createServerFn({ method: "POST" })
 
 // ---------- Analyse Pronunciation Challenge ----------
 
+const pronunciationCoachContextSchema = z
+  .object({
+    accent: z.enum(TARGET_ACCENTS).optional(),
+    grammaticalVariant: z.string().trim().min(1).max(60).optional(),
+    sense: z.string().trim().min(1).max(120).optional(),
+  })
+  .strict();
+
+export type AnalyzePronunciationChallengeInput = {
+  wordOrPhrase: string;
+  context?: PronunciationCoachContext;
+};
+
 export const analyzePronunciationChallenge = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((d: { wordOrPhrase: string }) =>
-    z.object({ wordOrPhrase: z.string().trim().min(1).max(120) }).parse(d),
+  .inputValidator((d: AnalyzePronunciationChallengeInput) =>
+    z
+      .object({
+        wordOrPhrase: z.string().trim().min(1).max(120),
+        context: pronunciationCoachContextSchema.optional(),
+      })
+      .strict()
+      .parse(d),
   )
   .handler(async ({ data, context }) => {
     const { supabase, userId } = context;
-    const word = data.wordOrPhrase.trim();
-    const cacheKey = normalizePronunciationKey(word);
-    const store = createPronunciationCacheStore(supabase);
-
-    // --- Cache check (canonical normalized key, no ILIKE wildcards) ---
-    const cached = await getCachedPronunciationAnalysis(store, userId, cacheKey, word);
-    if (cached.analysis) return cached.analysis;
-    if (cached.error) {
-      console.warn("[pronunciation-cache] read failed", cached.error.code ?? "unknown");
-    }
-
-    // --- AI call ---
-    const raw = await callAI(PRONUNCIATION_ANALYSIS_SYSTEM, `Word or expression: ${word}`, true);
-    const analysis = parsePronunciationAnalysis(raw, word);
-
-    // --- Persist without assuming a specific unique-index definition ---
-    const persistError = await persistPronunciationAnalysis(
-      store,
-      userId,
-      cacheKey,
-      analysis,
-      cached.rowId,
+    return await runPronunciationAnalysisRequest(
+      {
+        word: data.wordOrPhrase.trim(),
+        context: data.context ?? {},
+      },
+      {
+        store: createPronunciationCacheStore(supabase),
+        userId,
+        requestAi: (system, user) => callAI(system, user, true),
+        lookupReference: async (request) =>
+          await lookupPronunciationReferenceWithService(
+            getServerPronunciationReferenceService(),
+            request,
+          ),
+      },
     );
-    if (persistError) {
-      console.warn("[pronunciation-cache] save failed", persistError.code ?? "unknown");
-    }
-
-    return analysis;
   });

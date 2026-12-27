@@ -463,9 +463,7 @@ function createDefaultWiktionaryProvider(
   return createWiktionaryPronunciationProvider(wiktionaryOptions);
 }
 
-function resolveWiktionaryCacheVersion(
-  options: PronunciationReferenceServiceOptions,
-): string {
+function resolveWiktionaryCacheVersion(options: PronunciationReferenceServiceOptions): string {
   if (options.wiktionaryCacheVersion !== undefined) {
     return options.wiktionaryCacheVersion;
   }
@@ -512,8 +510,7 @@ export function createPronunciationReferenceService(
           providerVersion: resolveWiktionaryCacheVersion(options),
           ttlMs: WIKTIONARY_REFERENCE_CACHE_POLICY.ttlMs,
           negativeTtlMs: WIKTIONARY_REFERENCE_CACHE_POLICY.negativeTtlMs,
-          classifyError: (error) =>
-            isWiktionaryNegativeError(error) ? "negative" : "transient",
+          classifyError: (error) => (isWiktionaryNegativeError(error) ? "negative" : "transient"),
         })
       : rawWiktionaryProvider;
 
@@ -592,9 +589,7 @@ export function createPronunciationReferenceService(
         );
       }
       if (cmudictProvider) {
-        tasks.push(
-          executeProviderLookup("cmudict", "complement", cmudictProvider, normalizedWord),
-        );
+        tasks.push(executeProviderLookup("cmudict", "complement", cmudictProvider, normalizedWord));
       }
 
       if (tasks.length === 0) {

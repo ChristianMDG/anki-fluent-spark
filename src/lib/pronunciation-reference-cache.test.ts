@@ -108,8 +108,7 @@ function createEntryFixture(options: EntryFixtureOptions): PronunciationReferenc
             issues: [],
           };
   const ipa = options.ipa ?? "/ˈwɔː.tə/";
-  const license =
-    provider === "wiktionary" ? WIKTIONARY_TEXT_LICENSE : CMUDICT_SOURCE_LICENSE;
+  const license = provider === "wiktionary" ? WIKTIONARY_TEXT_LICENSE : CMUDICT_SOURCE_LICENSE;
   const attribution =
     provider === "wiktionary"
       ? {
@@ -121,9 +120,7 @@ function createEntryFixture(options: EntryFixtureOptions): PronunciationReferenc
   return parsePronunciationReference({
     id: options.id,
     word: options.word,
-    grammaticalVariant: options.variant
-      ? available(options.variant)
-      : absent("not_in_source"),
+    grammaticalVariant: options.variant ? available(options.variant) : absent("not_in_source"),
     sense: options.sense ? available(options.sense) : absent("not_in_source"),
     accent,
     transcription: available({
@@ -161,9 +158,7 @@ interface MutableEntriesProvider {
 function createProvider(
   handler: (
     word: string,
-  ) =>
-    | readonly PronunciationReferenceEntry[]
-    | Promise<readonly PronunciationReferenceEntry[]>,
+  ) => readonly PronunciationReferenceEntry[] | Promise<readonly PronunciationReferenceEntry[]>,
 ): MutableEntriesProvider {
   let calls = 0;
   return {
@@ -507,17 +502,14 @@ describe("pronunciation reference cache", () => {
       ["ga-noun", "ga-verb", "ssbe-noun", "ssbe-verb"],
     );
 
-    const gaVerb = await service.lookup(
-      "record",
-      { accent: "general_american", grammaticalVariant: "verb" },
-    );
+    const gaVerb = await service.lookup("record", {
+      accent: "general_american",
+      grammaticalVariant: "verb",
+    });
     assert.equal(gaVerb.status, "resolved");
     assert.equal(gaVerb.resolution.entry.id, "ga-verb");
 
-    const ssbeNoun = await service.lookup(
-      "record",
-      { accent: "ssbe", grammaticalVariant: "noun" },
-    );
+    const ssbeNoun = await service.lookup("record", { accent: "ssbe", grammaticalVariant: "noun" });
     assert.equal(ssbeNoun.status, "resolved");
     assert.equal(ssbeNoun.resolution.entry.id, "ssbe-noun");
 

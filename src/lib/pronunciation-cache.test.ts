@@ -28,7 +28,7 @@ function sampleAnalysis(overrides: Partial<PronunciationAnalysis> = {}): Pronunc
     syllables: ["thor", "ough", "ly"],
     stressSuggestion: "Stress the first syllable.",
     articulationExplanation: "Put the tongue tip between the teeth for /θ/.",
-    placement: { tongue: "Between the teeth.", lips: null, jaw: null },
+    placement: { tongue: "Between the teeth.", lips: null, jaw: null, airflow: null },
     frenchSpeakerDifficulties: ["Replacing /θ/ with /s/."],
     confusableAlternative: "sorely",
     contrastNote: "Useful contrast for testing the cache payload.",

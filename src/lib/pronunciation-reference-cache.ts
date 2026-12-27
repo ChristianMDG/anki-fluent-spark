@@ -78,9 +78,7 @@ export interface PronunciationReferenceCacheKey {
  * canonical function as reference lookups (NFKC, collapsed whitespace,
  * lowercase), while provider and version remain isolated dimensions.
  */
-export function buildPronunciationReferenceCacheKey(
-  input: PronunciationReferenceCacheKey,
-): string {
+export function buildPronunciationReferenceCacheKey(input: PronunciationReferenceCacheKey): string {
   return JSON.stringify([
     input.provider.trim(),
     input.providerVersion.trim(),
@@ -131,8 +129,7 @@ export class PronunciationReferenceCache {
 
   constructor(options: PronunciationReferenceCacheOptions = {}) {
     this.now = options.now ?? (() => new Date());
-    const maxEntries =
-      options.maxEntries ?? PRONUNCIATION_REFERENCE_CACHE_DEFAULT_MAX_ENTRIES;
+    const maxEntries = options.maxEntries ?? PRONUNCIATION_REFERENCE_CACHE_DEFAULT_MAX_ENTRIES;
     if (!Number.isSafeInteger(maxEntries) || maxEntries < 1) {
       throw new RangeError("Pronunciation reference cache maxEntries must be a positive integer.");
     }
@@ -202,8 +199,7 @@ export class PronunciationReferenceCache {
     if (existing) {
       return existing as Promise<T>;
     }
-    let promise: Promise<T>;
-    promise = (async () => await loader())().finally(() => {
+    const promise = (async () => await loader())().finally(() => {
       if (this.inFlight.get(key) === promise) {
         this.inFlight.delete(key);
       }
@@ -264,8 +260,7 @@ export interface CachedPronunciationReferenceProviderOptions {
   classifyError?: (error: unknown) => PronunciationReferenceCacheErrorKind;
 }
 
-export interface CachedPronunciationReferenceProvider
-  extends PronunciationReferenceCacheableProvider {
+export interface CachedPronunciationReferenceProvider extends PronunciationReferenceCacheableProvider {
   /** Remove one normalized-word entry for this provider/version. */
   invalidate(word: string): boolean;
 }
@@ -331,11 +326,7 @@ export function createCachedPronunciationReferenceProvider(
           } catch (error) {
             if (classifyError(error) === "negative") {
               if (negativeTtlMs > 0) {
-                options.cache.set(
-                  key,
-                  { kind: "negative", reason: "not_found" },
-                  negativeTtlMs,
-                );
+                options.cache.set(key, { kind: "negative", reason: "not_found" }, negativeTtlMs);
               }
               return [];
             }
